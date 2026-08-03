@@ -1,0 +1,32 @@
+{
+  "name": "astrolabe-exit-cli",
+  "version": "1.0.0",
+  "description": "Independent escape-only withdrawal CLI for Astrolabe smart accounts.",
+  "main": "dist/index.js",
+  "bin": {
+    "astrolabe-exit": "dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsx src/index.ts",
+    "start": "node dist/index.js",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:surfpool": "ASTROLABE_RUN_SURFPOOL_SMOKE=1 tsx scripts/surfpool-smoke.ts"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "@solana/web3.js": "^1.98.4",
+    "commander": "^15.0.0"
+  },
+  "devDependencies": {
+    "@astrolabe/program-v2-sdk": "file:../astrolabe-program-v2/sdk",
+    "@types/node": "^25.9.1",
+    "tsx": "^4.22.3",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.10"
+  }
+}
