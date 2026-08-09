@@ -161,16 +161,20 @@ function pendingOfframpFixture(params: {
   data[4] = PendingAssetKind.Sol;
   data[5] = accountIndex;
   data.writeBigUInt64LE(params.nonce, 8);
-  data.writeBigUInt64LE(2_000n, 16);
-  data.writeBigUInt64LE(2_000n, 24);
-  data.writeBigUInt64LE(500n, 32);
-  data.writeBigInt64LE(100n, 40);
-  data.writeBigInt64LE(200n, 48);
-  writeAddress(data, 56, params.settings);
-  writeAddress(data, 88, smart);
-  for (const offset of [120, 152, 184, 216]) writeAddress(data, offset, SystemProgram.programId);
-  writeAddress(data, 248, key(88));
-  writeAddress(data, 280, key(89));
+  data.writeBigUInt64LE(2_000n, 16); // amount
+  data.writeBigUInt64LE(2_000n, 24); // expected net
+  data.writeBigUInt64LE(0n, 32); // platform fee
+  data.writeBigUInt64LE(2_000n, 40); // escrow target
+  data.writeBigUInt64LE(2_000n, 48); // actual debit
+  data.writeBigUInt64LE(500n, 56); // state rent
+  data.writeBigInt64LE(100n, 64); // created
+  data.writeBigInt64LE(200n, 72); // executable
+  writeAddress(data, 120, params.settings);
+  writeAddress(data, 152, smart);
+  for (const offset of [184, 216, 248, 280]) writeAddress(data, offset, SystemProgram.programId);
+  writeAddress(data, 312, SystemProgram.programId); // fee recipient placeholder
+  writeAddress(data, 376, key(88));
+  writeAddress(data, 408, key(89));
   return { address, data };
 }
 
@@ -299,9 +303,9 @@ describe('pending enumeration', () => {
         { memcmp: { offset: 120, bytes: harness.settings.toBase58() } },
       ],
       [
-        { dataSize: 312 },
+        { dataSize: 440 },
         { memcmp: { offset: 0, bytes: '9' } },
-        { memcmp: { offset: 56, bytes: harness.settings.toBase58() } },
+        { memcmp: { offset: 120, bytes: harness.settings.toBase58() } },
       ],
     ]);
     expect(result.errors).toEqual([]);

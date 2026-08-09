@@ -338,7 +338,11 @@ export async function enumeratePendingActivity(
       if (!expected.equals(pubkey) || decoded.bump !== bump) {
         throw new Error(`non-canonical PDA; expected ${expected.toBase58()}`);
       }
-      if (decoded.amount === 0n || decoded.actualSourceDebit < decoded.amount) {
+      if (
+        decoded.amount === 0n
+        || decoded.escrowTargetAmount !== decoded.amount + decoded.platformFeeGrossAmount
+        || decoded.actualSourceDebit < decoded.escrowTargetAmount
+      ) {
         throw new Error('invalid PendingOfframp amount invariants');
       }
       const timing = maturity(decoded.executableAt, nowUnixSeconds);
