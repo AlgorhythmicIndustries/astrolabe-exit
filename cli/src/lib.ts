@@ -695,7 +695,7 @@ export function buildExecuteEscapeSolInstruction(params: {
       { pubkey: params.destination, isSigner: false, isWritable: true },
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
       {
-        pubkey: params.emergencyExitState ?? params.programId,
+        pubkey: params.emergencyExitState ?? SystemProgram.programId,
         isSigner: false,
         isWritable: false,
       },
@@ -734,7 +734,7 @@ export function buildExecuteEscapeTokenInstruction(params: {
       { pubkey: params.mint, isSigner: false, isWritable: false },
       { pubkey: params.tokenProgram, isSigner: false, isWritable: false },
       {
-        pubkey: params.emergencyExitState ?? params.programId,
+        pubkey: params.emergencyExitState ?? SystemProgram.programId,
         isSigner: false,
         isWritable: false,
       },

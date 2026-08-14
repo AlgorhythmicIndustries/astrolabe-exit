@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { PublicKey } from '@solana/web3.js';
+import { PublicKey, SystemProgram } from '@solana/web3.js';
 import {
   ASTROLABE_PROGRAM_PROGRAM_ADDRESS,
   PendingAssetKind,
@@ -438,6 +438,7 @@ describe('execute-escape instruction parity with generated Codama builders', () 
       accountIndex,
       accountBump,
       lamports: amount,
+      emergencyExitState: SystemProgram.programId,
     });
     const generated = getExecuteEscapeSolInstruction({
       settings: settings.toBase58() as never,
@@ -445,6 +446,8 @@ describe('execute-escape instruction parity with generated Codama builders', () 
       smartAccount: smartAccount.toBase58() as never,
       escapeSigner: noopSigner as never,
       destination: destination.toBase58() as never,
+      systemProgram: SystemProgram.programId.toBase58() as never,
+      emergencyExitState: SystemProgram.programId.toBase58() as never,
       accountIndex,
       accountBump,
       lamports: amount,
@@ -470,6 +473,7 @@ describe('execute-escape instruction parity with generated Codama builders', () 
       accountIndex,
       accountBump,
       amount,
+      emergencyExitState: SystemProgram.programId,
     });
     const generated = getExecuteEscapeTokenInstruction({
       settings: settings.toBase58() as never,
@@ -480,6 +484,7 @@ describe('execute-escape instruction parity with generated Codama builders', () 
       destinationTokenAccount: destinationToken.toBase58() as never,
       mint: mint.toBase58() as never,
       tokenProgram: TOKEN_PROGRAM_ID.toBase58() as never,
+      emergencyExitState: SystemProgram.programId.toBase58() as never,
       accountIndex,
       accountBump,
       amount,
