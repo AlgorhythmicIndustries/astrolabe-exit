@@ -1,9 +1,20 @@
 import { Buffer } from 'node:buffer';
-import { Keypair, PublicKey, SystemProgram, type TransactionInstruction } from '@solana/web3.js';
-import { PendingAssetKind } from '@astrolabe/program-v2-sdk';
+import {
+  AccountRole,
+  address,
+  generateKeyPairSigner,
+  getAddressDecoder,
+  getProgramDerivedAddress,
+  type Address,
+  type Instruction,
+  type KeyPairSigner,
+} from '@solana/kit';
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_PROGRAM_ID,
+  PendingAssetKind,
+  PENDING_OFFRAMP_DISCRIMINATOR_B58,
+  PENDING_TRANSFER_DISCRIMINATOR_B58,
   ESCAPE_CONFIG_DISCRIMINATOR,
   ESCAPE_CONFIG_LEN,
   ESCAPE_DESTINATION_OFFSET,
@@ -14,86 +25,85 @@ import {
   SETTINGS_DISCRIMINATOR,
   SETTINGS_HEADER_LEN,
   SETTINGS_SIGNER_LEN,
+  SYSTEM_PROGRAM_ADDRESS,
   TOKEN_PROGRAM_ID,
+  addressBytes,
   deriveAssociatedTokenAddress,
   deriveEscapeConfig,
   derivePendingOfframp,
   derivePendingTransfer,
   deriveSmartAccount,
   enumeratePendingActivity,
+  writeU64Le,
 } from '../src/lib.js';
 import {
   runCompromiseResponse,
   type CompromiseResponseReport,
   type ResponsePhase,
 } from '../src/response.js';
+import type { AccountInfo, ExitRpc } from '../src/rpc.js';
 
-function key(fill: number): PublicKey {
-  return new PublicKey(Uint8Array.from({ length: 32 }, () => fill));
+const addressDecoder = getAddressDecoder();
+
+function key(fill: number): Address {
+  return addressDecoder.decode(Uint8Array.from({ length: 32 }, () => fill));
 }
 
-function account(data: Buffer, owner = DEFAULT_PROGRAM_ID, lamports = 1_000): {
-  data: Buffer;
-  executable: boolean;
-  lamports: number;
-  owner: PublicKey;
-  rentEpoch: number;
-} {
-  return { data, executable: false, lamports, owner, rentEpoch: 0 };
+function account(data: Buffer, owner: Address = DEFAULT_PROGRAM_ID, lamports = 1_000): AccountInfo {
+  return { data: Uint8Array.from(data), owner, lamports };
 }
 
-function settingsData(signer: PublicKey, locked = false): Buffer {
+function settingsData(signer: Address, locked = false): Buffer {
   const data = Buffer.alloc(SETTINGS_HEADER_LEN + 4 + SETTINGS_SIGNER_LEN);
   data[0] = SETTINGS_DISCRIMINATOR;
   data[1] = 1;
   data[SETTINGS_COMPROMISE_LOCK_OFFSET] = locked ? 1 : 0;
   data.writeUInt32LE(1, SETTINGS_HEADER_LEN);
   data[SETTINGS_HEADER_LEN + 4] = 0;
-  signer.toBuffer().copy(data, SETTINGS_HEADER_LEN + 5);
+  Buffer.from(addressBytes(signer)).copy(data, SETTINGS_HEADER_LEN + 5);
   data[SETTINGS_HEADER_LEN + 38] = PERMISSION_ESCAPE;
   return data;
 }
 
-function escapeConfigData(settings: PublicKey, destination: PublicKey): Buffer {
+function escapeConfigData(settings: Address, destination: Address): Buffer {
   const data = Buffer.alloc(ESCAPE_CONFIG_LEN);
   data[0] = ESCAPE_CONFIG_DISCRIMINATOR;
   data[1] = 1;
-  settings.toBuffer().copy(data, 8);
-  destination.toBuffer().copy(data, ESCAPE_DESTINATION_OFFSET);
+  Buffer.from(addressBytes(settings)).copy(data, 8);
+  Buffer.from(addressBytes(destination)).copy(data, ESCAPE_DESTINATION_OFFSET);
   return data;
 }
 
-function writeAddress(data: Buffer, offset: number, value: PublicKey): void {
-  value.toBuffer().copy(data, offset);
+function writeAddress(data: Buffer, offset: number, value: Address): void {
+  Buffer.from(addressBytes(value)).copy(data, offset);
 }
 
-function pendingSendFixture(params: {
-  settings: PublicKey;
+async function pendingSendFixture(params: {
+  settings: Address;
   nonce: bigint;
   accountIndex?: number;
   assetKind?: PendingAssetKind;
-  mint?: PublicKey;
-  source?: PublicKey;
-  escrow?: PublicKey;
-}): { address: PublicKey; data: Buffer } {
+  mint?: Address;
+  source?: Address;
+  escrow?: Address;
+}): Promise<{ address: Address; data: Buffer }> {
   const accountIndex = params.accountIndex ?? 0;
   const assetKind = params.assetKind ?? PendingAssetKind.Sol;
-  const smart = deriveSmartAccount(params.settings, accountIndex, DEFAULT_PROGRAM_ID)[0];
-  const address = derivePendingTransfer(params.settings, params.nonce, DEFAULT_PROGRAM_ID);
-  const bump = PublicKey.findProgramAddressSync(
-    [
+  const [smart] = await deriveSmartAccount(params.settings, accountIndex, DEFAULT_PROGRAM_ID);
+  const [pda, bump] = await getProgramDerivedAddress({
+    programAddress: DEFAULT_PROGRAM_ID,
+    seeds: [
       Buffer.from('smart_account'),
       Buffer.from('pending_transfer'),
-      params.settings.toBuffer(),
-      (() => {
-        const value = Buffer.alloc(8);
-        value.writeBigUInt64LE(params.nonce);
-        return value;
-      })(),
+      addressBytes(params.settings),
+      writeU64Le(params.nonce),
     ],
-    DEFAULT_PROGRAM_ID,
-  )[1];
-  const system = SystemProgram.programId;
+  });
+  const expected = await derivePendingTransfer(params.settings, params.nonce, DEFAULT_PROGRAM_ID);
+  if (pda !== expected) {
+    throw new Error('pending send fixture PDA mismatch');
+  }
+  const system = SYSTEM_PROGRAM_ADDRESS;
   const mint = assetKind === PendingAssetKind.Sol ? system : (params.mint ?? key(81));
   const source = assetKind === PendingAssetKind.Sol ? system : (params.source ?? key(82));
   const escrow = assetKind === PendingAssetKind.Sol ? system : (params.escrow ?? key(83));
@@ -129,30 +139,29 @@ function pendingSendFixture(params: {
   writeAddress(data, 344, key(85));
   writeAddress(data, 408, key(86));
   writeAddress(data, 440, key(87));
-  return { address, data };
+  return { address: pda, data };
 }
 
-function pendingOfframpFixture(params: {
-  settings: PublicKey;
+async function pendingOfframpFixture(params: {
+  settings: Address;
   nonce: bigint;
   accountIndex?: number;
-}): { address: PublicKey; data: Buffer } {
+}): Promise<{ address: Address; data: Buffer }> {
   const accountIndex = params.accountIndex ?? 0;
-  const smart = deriveSmartAccount(params.settings, accountIndex, DEFAULT_PROGRAM_ID)[0];
-  const address = derivePendingOfframp(params.settings, params.nonce, DEFAULT_PROGRAM_ID);
-  const bump = PublicKey.findProgramAddressSync(
-    [
+  const [smart] = await deriveSmartAccount(params.settings, accountIndex, DEFAULT_PROGRAM_ID);
+  const [pda, bump] = await getProgramDerivedAddress({
+    programAddress: DEFAULT_PROGRAM_ID,
+    seeds: [
       Buffer.from('smart_account'),
       Buffer.from('pending_offramp'),
-      params.settings.toBuffer(),
-      (() => {
-        const value = Buffer.alloc(8);
-        value.writeBigUInt64LE(params.nonce);
-        return value;
-      })(),
+      addressBytes(params.settings),
+      writeU64Le(params.nonce),
     ],
-    DEFAULT_PROGRAM_ID,
-  )[1];
+  });
+  const expected = await derivePendingOfframp(params.settings, params.nonce, DEFAULT_PROGRAM_ID);
+  if (pda !== expected) {
+    throw new Error('pending offramp fixture PDA mismatch');
+  }
   const data = Buffer.alloc(PENDING_OFFRAMP_ACCOUNT_SIZE);
   data[0] = 8;
   data[1] = 1;
@@ -161,24 +170,24 @@ function pendingOfframpFixture(params: {
   data[4] = PendingAssetKind.Sol;
   data[5] = accountIndex;
   data.writeBigUInt64LE(params.nonce, 8);
-  data.writeBigUInt64LE(2_000n, 16); // amount
-  data.writeBigUInt64LE(2_000n, 24); // expected net
-  data.writeBigUInt64LE(0n, 32); // platform fee
-  data.writeBigUInt64LE(2_000n, 40); // escrow target
-  data.writeBigUInt64LE(2_000n, 48); // actual debit
-  data.writeBigUInt64LE(500n, 56); // state rent
-  data.writeBigInt64LE(100n, 64); // created
-  data.writeBigInt64LE(200n, 72); // executable
+  data.writeBigUInt64LE(2_000n, 16);
+  data.writeBigUInt64LE(2_000n, 24);
+  data.writeBigUInt64LE(0n, 32);
+  data.writeBigUInt64LE(2_000n, 40);
+  data.writeBigUInt64LE(2_000n, 48);
+  data.writeBigUInt64LE(500n, 56);
+  data.writeBigInt64LE(100n, 64);
+  data.writeBigInt64LE(200n, 72);
   writeAddress(data, 120, params.settings);
   writeAddress(data, 152, smart);
-  for (const offset of [184, 216, 248, 280]) writeAddress(data, offset, SystemProgram.programId);
-  writeAddress(data, 312, SystemProgram.programId); // fee recipient placeholder
+  for (const offset of [184, 216, 248, 280]) writeAddress(data, offset, SYSTEM_PROGRAM_ADDRESS);
+  writeAddress(data, 312, SYSTEM_PROGRAM_ADDRESS);
   writeAddress(data, 376, key(88));
   writeAddress(data, 408, key(89));
-  return { address, data };
+  return { address: pda, data };
 }
 
-function tokenData(mint: PublicKey, owner: PublicKey, amount: bigint): Buffer {
+function tokenData(mint: Address, owner: Address, amount: bigint): Buffer {
   const data = Buffer.alloc(165);
   writeAddress(data, 0, mint);
   writeAddress(data, 32, owner);
@@ -187,73 +196,71 @@ function tokenData(mint: PublicKey, owner: PublicKey, amount: bigint): Buffer {
   return data;
 }
 
-function createHarness(params: {
+async function createHarness(params: {
   sendCount?: number;
   offrampCount?: number;
   withToken?: boolean;
   locked?: boolean;
 }) {
-  const escapeSigner = Keypair.generate();
-  const feePayer = Keypair.generate();
+  const escapeSigner = await generateKeyPairSigner();
+  const feePayer = await generateKeyPairSigner();
   const settings = key(50);
   const destination = key(51);
-  const smart = deriveSmartAccount(settings, 0, DEFAULT_PROGRAM_ID)[0];
-  const settingsBuffer = settingsData(escapeSigner.publicKey, params.locked);
-  const escapeConfig = deriveEscapeConfig(settings, DEFAULT_PROGRAM_ID);
+  const [smart] = await deriveSmartAccount(settings, 0, DEFAULT_PROGRAM_ID);
+  const settingsBuffer = settingsData(escapeSigner.address, params.locked);
+  const escapeConfig = await deriveEscapeConfig(settings, DEFAULT_PROGRAM_ID);
   const sends = new Map<string, Buffer>();
   const offramps = new Map<string, Buffer>();
   for (let i = 0; i < (params.sendCount ?? 1); i += 1) {
-    const fixture = pendingSendFixture({ settings, nonce: BigInt(i + 1) });
-    sends.set(fixture.address.toBase58(), fixture.data);
+    const fixture = await pendingSendFixture({ settings, nonce: BigInt(i + 1) });
+    sends.set(fixture.address, fixture.data);
   }
   for (let i = 0; i < (params.offrampCount ?? 1); i += 1) {
-    const fixture = pendingOfframpFixture({ settings, nonce: BigInt(i + 101) });
-    offramps.set(fixture.address.toBase58(), fixture.data);
+    const fixture = await pendingOfframpFixture({ settings, nonce: BigInt(i + 101) });
+    offramps.set(fixture.address, fixture.data);
   }
   const mint = key(52);
-  const sourceToken = deriveAssociatedTokenAddress(smart, mint, TOKEN_PROGRAM_ID);
+  const sourceToken = await deriveAssociatedTokenAddress(smart, mint, TOKEN_PROGRAM_ID);
   const sourceData = tokenData(mint, smart, params.withToken === false ? 0n : 300n);
   let smartLamports = 2_000;
   const phases: ResponsePhase[] = [];
   const filters: unknown[] = [];
 
-  const connection = {
-    getProgramAccounts: async (_program: PublicKey, config: { filters?: unknown[] }) => {
+  const connection: ExitRpc = {
+    getProgramAccounts: async (_program, config) => {
       filters.push(config.filters);
-      const dataSize = (config.filters?.[0] as { dataSize: number }).dataSize;
+      const dataSize = (config.filters[0] as { dataSize: number }).dataSize;
       const entries = dataSize === PENDING_TRANSFER_ACCOUNT_SIZE ? sends : offramps;
-      return [...entries].map(([address, data]) => ({
-        pubkey: new PublicKey(address),
+      return [...entries].map(([pubkey, data]) => ({
+        pubkey: address(pubkey),
         account: account(data),
       }));
     },
-    getAccountInfo: async (address: PublicKey) => {
-      const value = address.toBase58();
-      if (address.equals(settings)) return account(settingsBuffer);
-      if (address.equals(escapeConfig)) return account(escapeConfigData(settings, destination));
-      if (address.equals(smart)) return account(Buffer.alloc(0), DEFAULT_PROGRAM_ID, smartLamports);
-      if (address.equals(sourceToken)) return account(sourceData, TOKEN_PROGRAM_ID);
-      if (sends.has(value)) return account(sends.get(value)!);
-      if (offramps.has(value)) return account(offramps.get(value)!);
+    getAccountInfo: async (accountAddress) => {
+      if (accountAddress === settings) return account(settingsBuffer);
+      if (accountAddress === escapeConfig) return account(escapeConfigData(settings, destination));
+      if (accountAddress === smart) return account(Buffer.alloc(0), DEFAULT_PROGRAM_ID, smartLamports);
+      if (accountAddress === sourceToken) return account(sourceData, TOKEN_PROGRAM_ID);
+      if (sends.has(accountAddress)) return account(sends.get(accountAddress)!);
+      if (offramps.has(accountAddress)) return account(offramps.get(accountAddress)!);
       return null;
     },
-    getTokenAccountsByOwner: async (_owner: PublicKey, filter: { programId: PublicKey }) => ({
-      context: { slot: 1 },
-      value: filter.programId.equals(TOKEN_PROGRAM_ID)
+    getTokenAccountsByOwner: async (_owner, filter) => (
+      filter.programId === TOKEN_PROGRAM_ID
         ? [{ pubkey: sourceToken, account: account(sourceData, TOKEN_PROGRAM_ID) }]
-        : [],
-    }),
+        : []
+    ),
     getMinimumBalanceForRentExemption: async () => 1_000,
   };
 
   const defaultSubmit = async (
-    _instructions: TransactionInstruction[],
-    context: { phase: ResponsePhase; target: PublicKey },
+    _instructions: Instruction[],
+    context: { phase: ResponsePhase; target: Address },
   ): Promise<string> => {
     phases.push(context.phase);
     if (context.phase === 'lock') settingsBuffer[SETTINGS_COMPROMISE_LOCK_OFFSET] = 1;
-    if (context.phase === 'cancel-send') sends.delete(context.target.toBase58());
-    if (context.phase === 'cancel-offramp') offramps.delete(context.target.toBase58());
+    if (context.phase === 'cancel-send') sends.delete(context.target);
+    if (context.phase === 'cancel-offramp') offramps.delete(context.target);
     if (context.phase === 'sweep-token') sourceData.writeBigUInt64LE(0n, 64);
     if (context.phase === 'sweep-sol') smartLamports = 1_000;
     return `sig-${context.phase}-${phases.length}`;
@@ -263,7 +270,7 @@ function createHarness(params: {
     submit?: typeof defaultSubmit;
     resumeReport?: CompromiseResponseReport;
   } = {}) => runCompromiseResponse({
-    connection: connection as never,
+    connection,
     rpcUrl: 'http://localhost:8899',
     programId: DEFAULT_PROGRAM_ID,
     settings,
@@ -284,14 +291,16 @@ function createHarness(params: {
     filters,
     run,
     defaultSubmit,
+    escapeSigner,
+    feePayer,
   };
 }
 
 describe('pending enumeration', () => {
   it('uses exact data-size/discriminator/settings filters and decodes report fields', async () => {
-    const harness = createHarness({ sendCount: 1, offrampCount: 1 });
+    const harness = await createHarness({ sendCount: 1, offrampCount: 1 });
     const result = await enumeratePendingActivity(
-      harness.connection as never,
+      harness.connection,
       DEFAULT_PROGRAM_ID,
       harness.settings,
       150n,
@@ -299,13 +308,13 @@ describe('pending enumeration', () => {
     expect(harness.filters).toEqual([
       [
         { dataSize: 472 },
-        { memcmp: { offset: 0, bytes: '8' } },
-        { memcmp: { offset: 120, bytes: harness.settings.toBase58() } },
+        { memcmp: { offset: 0, bytes: PENDING_TRANSFER_DISCRIMINATOR_B58 } },
+        { memcmp: { offset: 120, bytes: harness.settings } },
       ],
       [
         { dataSize: 440 },
-        { memcmp: { offset: 0, bytes: '9' } },
-        { memcmp: { offset: 120, bytes: harness.settings.toBase58() } },
+        { memcmp: { offset: 0, bytes: PENDING_OFFRAMP_DISCRIMINATOR_B58 } },
+        { memcmp: { offset: 120, bytes: harness.settings } },
       ],
     ]);
     expect(result.errors).toEqual([]);
@@ -313,7 +322,7 @@ describe('pending enumeration', () => {
       recipientGrossAmount: '1000',
       expectedRecipientNetAtInitiation: '990',
       platformFeeGrossAmount: '10',
-      destinationOwner: key(84).toBase58(),
+      destinationOwner: key(84),
       mature: false,
       secondsUntilMaturity: '50',
       risk: { oracleValid: true, expectedTransferFeeAtInitiation: true },
@@ -328,7 +337,7 @@ describe('pending enumeration', () => {
 
 describe('lock-first compromise response', () => {
   it('submits the lock before multiple sends/offramps and all sweeps', async () => {
-    const harness = createHarness({ sendCount: 2, offrampCount: 2 });
+    const harness = await createHarness({ sendCount: 2, offrampCount: 2 });
     const report = await harness.run();
     expect(harness.phases[0]).toBe('lock');
     expect(harness.phases.slice(1, 5)).toEqual([
@@ -342,7 +351,7 @@ describe('lock-first compromise response', () => {
   });
 
   it('blocks every cancellation and sweep when the lock cannot be confirmed', async () => {
-    const harness = createHarness({ sendCount: 1, offrampCount: 1 });
+    const harness = await createHarness({ sendCount: 1, offrampCount: 1 });
     const report = await harness.run({
       submit: async (_instructions, context) => {
         harness.phases.push(context.phase);
@@ -355,7 +364,7 @@ describe('lock-first compromise response', () => {
   });
 
   it('treats already-closed and lost-race pending accounts as idempotent success', async () => {
-    const harness = createHarness({ sendCount: 1, offrampCount: 1 });
+    const harness = await createHarness({ sendCount: 1, offrampCount: 1 });
     const firstSend = [...harness.sends.keys()][0]!;
     const report = await harness.run({
       submit: async (instructions, context) => {
@@ -365,7 +374,7 @@ describe('lock-first compromise response', () => {
           return signature;
         }
         if (context.phase === 'cancel-offramp') {
-          harness.offramps.delete(context.target.toBase58());
+          harness.offramps.delete(context.target);
           throw new Error('RPC timeout after competing cancellation');
         }
         return harness.defaultSubmit(instructions, context);
@@ -384,7 +393,7 @@ describe('lock-first compromise response', () => {
   });
 
   it('continues through cancellation and token-sweep failures and still sweeps SOL', async () => {
-    const harness = createHarness({ sendCount: 1, offrampCount: 1 });
+    const harness = await createHarness({ sendCount: 1, offrampCount: 1 });
     const report = await harness.run({
       submit: async (instructions, context) => {
         if (context.phase === 'cancel-send') throw new Error('cancel failed');
@@ -402,7 +411,7 @@ describe('lock-first compromise response', () => {
   });
 
   it('resumes from its report and is idempotent after a complete first run', async () => {
-    const harness = createHarness({ sendCount: 1, offrampCount: 1 });
+    const harness = await createHarness({ sendCount: 1, offrampCount: 1 });
     const first = await harness.run();
     const submissionsAfterFirst = harness.phases.length;
     const second = await harness.run({ resumeReport: first });

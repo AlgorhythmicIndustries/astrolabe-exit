@@ -1,7 +1,7 @@
 {
   "name": "astrolabe-exit-cli",
   "version": "1.0.0",
-  "description": "Independent escape-only withdrawal CLI for Astrolabe smart accounts.",
+  "description": "Independent escape-only withdrawal CLI for Astrolabe smart accounts. @astrolabe/program-v2-sdk is a test-only parity oracle (D9 Option C); do not promote it to dependencies.",
   "main": "dist/index.js",
   "bin": {
     "astrolabe-exit": "dist/index.js"
@@ -19,7 +19,7 @@
   "license": "ISC",
   "type": "module",
   "dependencies": {
-    "@solana/web3.js": "^1.98.4",
+    "@solana/kit": "^6.10.0",
     "commander": "^15.0.0"
   },
   "devDependencies": {

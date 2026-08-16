@@ -1,8 +1,24 @@
 import { Buffer } from 'node:buffer';
-import { PublicKey, SystemProgram } from '@solana/web3.js';
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  AccountRole,
+  getAddressDecoder,
+  type Address,
+  type Instruction,
+} from '@solana/kit';
 import {
   ASTROLABE_PROGRAM_PROGRAM_ADDRESS,
+  PENDING_OFFRAMP_ACCOUNT_DISCRIMINATOR,
+  PENDING_OFFRAMP_ACCOUNT_SIZE,
+  PENDING_OFFRAMP_SETTINGS_OFFSET,
+  PENDING_TRANSFER_ACCOUNT_DISCRIMINATOR,
+  PENDING_TRANSFER_ACCOUNT_SIZE,
+  PENDING_TRANSFER_SETTINGS_OFFSET,
   PendingAssetKind,
+  decodePendingOfframp as decodeSdkPendingOfframp,
+  decodePendingTransfer as decodeSdkPendingTransfer,
   deriveEscapeConfigPda as deriveSdkEscapeConfigPda,
   deriveSmartAccountPda as deriveSdkSmartAccountPda,
   getCancelOfframpInstruction,
@@ -19,13 +35,23 @@ import {
   ESCAPE_DESTINATION_OFFSET,
   ESCAPE_PENDING_ACTIVATION_TS_OFFSET,
   ESCAPE_PENDING_DESTINATION_OFFSET,
+  PENDING_OFFRAMP_ACCOUNT_DISCRIMINATOR as LOCAL_PENDING_OFFRAMP_ACCOUNT_DISCRIMINATOR,
+  PENDING_OFFRAMP_ACCOUNT_SIZE as LOCAL_PENDING_OFFRAMP_ACCOUNT_SIZE,
+  PENDING_OFFRAMP_DISCRIMINATOR_B58,
+  PENDING_OFFRAMP_SETTINGS_OFFSET as LOCAL_PENDING_OFFRAMP_SETTINGS_OFFSET,
+  PENDING_TRANSFER_ACCOUNT_DISCRIMINATOR as LOCAL_PENDING_TRANSFER_ACCOUNT_DISCRIMINATOR,
+  PENDING_TRANSFER_ACCOUNT_SIZE as LOCAL_PENDING_TRANSFER_ACCOUNT_SIZE,
+  PENDING_TRANSFER_DISCRIMINATOR_B58,
+  PENDING_TRANSFER_SETTINGS_OFFSET as LOCAL_PENDING_TRANSFER_SETTINGS_OFFSET,
   PERMISSION_ESCAPE,
   SETTINGS_DISCRIMINATOR,
   SETTINGS_HEADER_LEN,
   SETTINGS_COMPROMISE_LOCK_OFFSET,
   SETTINGS_SIGNER_LEN,
+  SYSTEM_PROGRAM_ADDRESS,
   TOKEN_PROGRAM_ID,
   activeDestination,
+  addressBytes,
   assertDestinationTokenMatchesActiveDestination,
   assertEd25519EscapeSigner,
   buildCancelOfframpInstruction,
@@ -33,6 +59,8 @@ import {
   buildExecuteEscapeSolInstruction,
   buildExecuteEscapeTokenInstruction,
   buildSetCompromiseLockInstruction,
+  decodePendingOfframp,
+  decodePendingTransfer,
   deriveAssociatedTokenAddress,
   deriveEscapeConfig,
   deriveSmartAccount,
@@ -45,13 +73,133 @@ import {
   type EscapeConfig,
 } from '../src/lib.js';
 
-function publicKey(fill: number): PublicKey {
-  return new PublicKey(Uint8Array.from({ length: 32 }, () => fill));
+describe('pending account memcmp discriminators', () => {
+  it('encodes SDK discriminator bytes as the Solana RPC memcmp base58 literals', () => {
+    expect(PENDING_TRANSFER_ACCOUNT_DISCRIMINATOR).toBe(7);
+    expect(PENDING_OFFRAMP_ACCOUNT_DISCRIMINATOR).toBe(8);
+    expect(PENDING_TRANSFER_DISCRIMINATOR_B58).toBe('8');
+    expect(PENDING_OFFRAMP_DISCRIMINATOR_B58).toBe('9');
+  });
+});
+
+describe('D9 Option C: SDK is a test-only parity oracle', () => {
+  it('does not import @astrolabe/program-v2-sdk from production sources', () => {
+    const srcDir = join(dirname(fileURLToPath(import.meta.url)), '../src');
+    const offenders = readdirSync(srcDir)
+      .filter((name) => name.endsWith('.ts'))
+      .filter((name) => /from ['"]@astrolabe\/program-v2-sdk['"]/.test(
+        readFileSync(join(srcDir, name), 'utf8'),
+      ));
+    expect(offenders).toEqual([]);
+  });
+
+  it('keeps local pending sizes, discs, and settings offsets equal to the SDK', () => {
+    expect(LOCAL_PENDING_TRANSFER_ACCOUNT_DISCRIMINATOR).toBe(PENDING_TRANSFER_ACCOUNT_DISCRIMINATOR);
+    expect(LOCAL_PENDING_OFFRAMP_ACCOUNT_DISCRIMINATOR).toBe(PENDING_OFFRAMP_ACCOUNT_DISCRIMINATOR);
+    expect(LOCAL_PENDING_TRANSFER_ACCOUNT_SIZE).toBe(PENDING_TRANSFER_ACCOUNT_SIZE);
+    expect(LOCAL_PENDING_OFFRAMP_ACCOUNT_SIZE).toBe(PENDING_OFFRAMP_ACCOUNT_SIZE);
+    expect(LOCAL_PENDING_TRANSFER_SETTINGS_OFFSET).toBe(PENDING_TRANSFER_SETTINGS_OFFSET);
+    expect(LOCAL_PENDING_OFFRAMP_SETTINGS_OFFSET).toBe(PENDING_OFFRAMP_SETTINGS_OFFSET);
+  });
+
+  it('decodes PendingTransfer and PendingOfframp the same way the SDK does', () => {
+    const settings = testAddress(1);
+    const smart = testAddress(2);
+    const mint = testAddress(3);
+    const tokenProgram = TOKEN_PROGRAM_ID;
+    const source = testAddress(4);
+    const escrow = testAddress(5);
+    const destination = testAddress(6);
+    const feeRecipient = testAddress(7);
+    const initiatingSigner = testAddress(8);
+    const rentRefund = testAddress(9);
+
+    const send = Buffer.alloc(PENDING_TRANSFER_ACCOUNT_SIZE);
+    send[0] = PENDING_TRANSFER_ACCOUNT_DISCRIMINATOR;
+    send[1] = 1;
+    send[2] = 255;
+    send[3] = 0;
+    send[4] = PendingAssetKind.Token;
+    send[5] = 3;
+    send[6] = 1;
+    send.writeBigUInt64LE(42n, 8);
+    send.writeBigUInt64LE(1_000n, 16);
+    send.writeBigUInt64LE(990n, 24);
+    send.writeBigUInt64LE(10n, 32);
+    send.writeBigUInt64LE(1_010n, 40);
+    send.writeBigUInt64LE(1_010n, 48);
+    send.writeBigUInt64LE(500n, 56);
+    send.writeBigInt64LE(100n, 64);
+    send.writeBigInt64LE(200n, 72);
+    send.writeBigInt64LE(123n, 80);
+    send.writeBigInt64LE(90n, 88);
+    send.writeBigUInt64LE(2n, 96);
+    send.writeBigUInt64LE(999n, 104);
+    send.writeInt32LE(-8, 112);
+    Buffer.from(addressBytes(settings)).copy(send, PENDING_TRANSFER_SETTINGS_OFFSET);
+    Buffer.from(addressBytes(smart)).copy(send, PENDING_TRANSFER_SETTINGS_OFFSET + 32);
+    Buffer.from(addressBytes(mint)).copy(send, PENDING_TRANSFER_SETTINGS_OFFSET + 64);
+    Buffer.from(addressBytes(tokenProgram)).copy(send, PENDING_TRANSFER_SETTINGS_OFFSET + 96);
+    Buffer.from(addressBytes(source)).copy(send, PENDING_TRANSFER_SETTINGS_OFFSET + 128);
+    Buffer.from(addressBytes(escrow)).copy(send, PENDING_TRANSFER_SETTINGS_OFFSET + 160);
+    Buffer.from(addressBytes(destination)).copy(send, PENDING_TRANSFER_SETTINGS_OFFSET + 192);
+    Buffer.from(addressBytes(feeRecipient)).copy(send, PENDING_TRANSFER_SETTINGS_OFFSET + 224);
+    send.fill(0xab, PENDING_TRANSFER_SETTINGS_OFFSET + 256, PENDING_TRANSFER_SETTINGS_OFFSET + 288);
+    Buffer.from(addressBytes(initiatingSigner)).copy(send, PENDING_TRANSFER_SETTINGS_OFFSET + 288);
+    Buffer.from(addressBytes(rentRefund)).copy(send, PENDING_TRANSFER_SETTINGS_OFFSET + 320);
+
+    const localSend = decodePendingTransfer(send);
+    const sdkSend = decodeSdkPendingTransfer(send);
+    expect(localSend).toEqual(sdkSend);
+
+    const offramp = Buffer.alloc(PENDING_OFFRAMP_ACCOUNT_SIZE);
+    offramp[0] = PENDING_OFFRAMP_ACCOUNT_DISCRIMINATOR;
+    offramp[1] = 1;
+    offramp[2] = 254;
+    offramp[3] = 0;
+    offramp[4] = PendingAssetKind.Sol;
+    offramp[5] = 0;
+    offramp[6] = 0;
+    offramp.writeBigUInt64LE(7n, 8);
+    offramp.writeBigUInt64LE(2_000n, 16);
+    offramp.writeBigUInt64LE(2_000n, 24);
+    offramp.writeBigUInt64LE(0n, 32);
+    offramp.writeBigUInt64LE(2_000n, 40);
+    offramp.writeBigUInt64LE(2_000n, 48);
+    offramp.writeBigUInt64LE(500n, 56);
+    offramp.writeBigInt64LE(100n, 64);
+    offramp.writeBigInt64LE(200n, 72);
+    offramp.writeBigInt64LE(0n, 80);
+    offramp.writeBigInt64LE(0n, 88);
+    offramp.writeBigUInt64LE(0n, 96);
+    offramp.writeBigUInt64LE(0n, 104);
+    offramp.writeInt32LE(0, 112);
+    Buffer.from(addressBytes(settings)).copy(offramp, PENDING_OFFRAMP_SETTINGS_OFFSET);
+    Buffer.from(addressBytes(smart)).copy(offramp, PENDING_OFFRAMP_SETTINGS_OFFSET + 32);
+    for (const extra of [64, 96, 128, 160, 192]) {
+      Buffer.from(addressBytes(SYSTEM_PROGRAM_ADDRESS)).copy(
+        offramp,
+        PENDING_OFFRAMP_SETTINGS_OFFSET + extra,
+      );
+    }
+    Buffer.from(addressBytes(initiatingSigner)).copy(offramp, PENDING_OFFRAMP_SETTINGS_OFFSET + 256);
+    Buffer.from(addressBytes(rentRefund)).copy(offramp, PENDING_OFFRAMP_SETTINGS_OFFSET + 288);
+
+    const localOfframp = decodePendingOfframp(offramp);
+    const sdkOfframp = decodeSdkPendingOfframp(offramp);
+    expect(localOfframp).toEqual(sdkOfframp);
+  });
+});
+
+const addressDecoder = getAddressDecoder();
+
+function testAddress(fill: number): Address {
+  return addressDecoder.decode(Uint8Array.from({ length: 32 }, () => fill));
 }
 
 function settingsFixture(entries: Array<{
   keyType: number;
-  identity: PublicKey;
+  identity: Address;
   keySuffix?: number;
   permissions: number;
 }>): Buffer {
@@ -63,7 +211,7 @@ function settingsFixture(entries: Array<{
   entries.forEach((entry, index) => {
     const offset = SETTINGS_HEADER_LEN + 4 + index * SETTINGS_SIGNER_LEN;
     data[offset] = entry.keyType;
-    entry.identity.toBuffer().copy(data, offset + 1);
+    Buffer.from(addressBytes(entry.identity)).copy(data, offset + 1);
     data[offset + 33] = entry.keySuffix ?? 0;
     data[offset + 34] = entry.permissions;
   });
@@ -71,18 +219,22 @@ function settingsFixture(entries: Array<{
 }
 
 function escapeConfigFixture(input: {
-  settings?: PublicKey;
-  destination?: PublicKey;
-  pendingDestination?: PublicKey;
+  settings?: Address;
+  destination?: Address;
+  pendingDestination?: Address;
   pendingActivationTs?: bigint;
 }): Buffer {
   const data = Buffer.alloc(ESCAPE_CONFIG_LEN);
   data[0] = ESCAPE_CONFIG_DISCRIMINATOR;
   data[1] = 1;
   data[2] = 253;
-  (input.settings ?? publicKey(9)).toBuffer().copy(data, 8);
-  input.destination?.toBuffer().copy(data, ESCAPE_DESTINATION_OFFSET);
-  input.pendingDestination?.toBuffer().copy(data, ESCAPE_PENDING_DESTINATION_OFFSET);
+  Buffer.from(addressBytes(input.settings ?? testAddress(9))).copy(data, 8);
+  if (input.destination) {
+    Buffer.from(addressBytes(input.destination)).copy(data, ESCAPE_DESTINATION_OFFSET);
+  }
+  if (input.pendingDestination) {
+    Buffer.from(addressBytes(input.pendingDestination)).copy(data, ESCAPE_PENDING_DESTINATION_OFFSET);
+  }
   data.writeBigInt64LE(
     input.pendingActivationTs ?? 0n,
     ESCAPE_PENDING_ACTIVATION_TS_OFFSET,
@@ -102,8 +254,8 @@ describe('settings account golden layout', () => {
   });
 
   it('parses the 24-byte header, 35-byte signer entries, and Escape bit', () => {
-    const ed25519 = publicKey(1);
-    const passkeyIdentity = publicKey(2);
+    const ed25519 = testAddress(1);
+    const passkeyIdentity = testAddress(2);
     const parsed = parseSettings(settingsFixture([
       {
         keyType: 0,
@@ -121,13 +273,13 @@ describe('settings account golden layout', () => {
     expect(parsed).toEqual([
       {
         keyType: 'ed25519',
-        identity: ed25519.toBase58(),
+        identity: ed25519,
         permissionsMask: 5,
         canEscape: true,
       },
       {
         keyType: 'secp256r1',
-        identity: passkeyIdentity.toBase58(),
+        identity: passkeyIdentity,
         permissionsMask: 2,
         canEscape: false,
       },
@@ -147,7 +299,7 @@ describe('settings account golden layout', () => {
   });
 
   it('enforces Ed25519 Escape signer requirements and invalid passkey warnings', () => {
-    const signer = publicKey(3);
+    const signer = testAddress(3);
     const valid = parseSettings(settingsFixture([
       { keyType: 0, identity: signer, permissions: PERMISSION_ESCAPE },
     ]));
@@ -165,8 +317,8 @@ describe('settings account golden layout', () => {
 });
 
 describe('EscapeConfig golden layout and destination resolution', () => {
-  const active = publicKey(4);
-  const pending = publicKey(5);
+  const active = testAddress(4);
+  const pending = testAddress(5);
 
   it('parses destination@40, pending@72, and signed activation timestamp@104', () => {
     const parsed = parseEscapeConfig(escapeConfigFixture({
@@ -174,8 +326,8 @@ describe('EscapeConfig golden layout and destination resolution', () => {
       pendingDestination: pending,
       pendingActivationTs: 1_234_567_890n,
     }));
-    expect(parsed.destination?.toBase58()).toBe(active.toBase58());
-    expect(parsed.pendingDestination?.toBase58()).toBe(pending.toBase58());
+    expect(parsed.destination).toBe(active);
+    expect(parsed.pendingDestination).toBe(pending);
     expect(parsed.pendingActivationTs).toBe(1_234_567_890n);
   });
 
@@ -193,8 +345,8 @@ describe('EscapeConfig golden layout and destination resolution', () => {
       pendingDestination: pending,
       pendingActivationTs: 100n,
     }));
-    expect(activeDestination(config, 99n).toBase58()).toBe(active.toBase58());
-    expect(activeDestination(config, 100n).toBase58()).toBe(active.toBase58());
+    expect(activeDestination(config, 99n)).toBe(active);
+    expect(activeDestination(config, 100n)).toBe(active);
   });
 
   it('activates the initial pending destination only at its timestamp', () => {
@@ -204,7 +356,7 @@ describe('EscapeConfig golden layout and destination resolution', () => {
     }));
     expect(() => activeDestination(config, 99n))
       .toThrow('Escape destination is not active yet.');
-    expect(activeDestination(config, 100n).toBase58()).toBe(pending.toBase58());
+    expect(activeDestination(config, 100n)).toBe(pending);
   });
 
   it('rejects malformed length and discriminator', () => {
@@ -228,58 +380,55 @@ describe('amounts, ATA checks, and PDA derivation', () => {
   });
 
   it('derives the same EscapeConfig and smart-account PDAs as the SDK', async () => {
-    const settings = publicKey(6);
-    const generatedProgramId = new PublicKey(ASTROLABE_PROGRAM_PROGRAM_ADDRESS);
-    const localEscape = deriveEscapeConfig(settings, generatedProgramId);
-    const [sdkEscape] = await deriveSdkEscapeConfigPda(settings.toBase58() as never);
-    expect(localEscape.toBase58()).toBe(sdkEscape);
+    const settings = testAddress(6);
+    const generatedProgramId = ASTROLABE_PROGRAM_PROGRAM_ADDRESS;
+    const localEscape = await deriveEscapeConfig(settings, generatedProgramId);
+    const [sdkEscape] = await deriveSdkEscapeConfigPda(settings as never);
+    expect(localEscape).toBe(sdkEscape);
 
     for (const accountIndex of [0, 1, 255]) {
-      const localSmart = deriveSmartAccount(settings, accountIndex, generatedProgramId);
-      const sdkSmart = await deriveSdkSmartAccountPda(
-        settings.toBase58() as never,
-        accountIndex,
-      );
-      expect([localSmart[0].toBase58(), localSmart[1]]).toEqual(sdkSmart);
+      const localSmart = await deriveSmartAccount(settings, accountIndex, generatedProgramId);
+      const sdkSmart = await deriveSdkSmartAccountPda(settings as never, accountIndex);
+      expect([localSmart[0], localSmart[1]]).toEqual(sdkSmart);
     }
   });
 
-  it('accepts an active destination ATA or another token account owned by it', () => {
-    const owner = publicKey(7);
-    const mint = publicKey(8);
+  it('accepts an active destination ATA or another token account owned by it', async () => {
+    const owner = testAddress(7);
+    const mint = testAddress(8);
     const config: EscapeConfig = {
       destination: owner,
       pendingDestination: null,
       pendingActivationTs: 0n,
     };
-    const ata = deriveAssociatedTokenAddress(owner, mint, TOKEN_PROGRAM_ID);
-    expect(() => assertDestinationTokenMatchesActiveDestination({
+    const ata = await deriveAssociatedTokenAddress(owner, mint, TOKEN_PROGRAM_ID);
+    await expect(assertDestinationTokenMatchesActiveDestination({
       config,
       destinationToken: ata,
       mint,
       tokenProgram: TOKEN_PROGRAM_ID,
       tokenAccountData: null,
-    })).not.toThrow();
+    })).resolves.toBeUndefined();
 
-    const nonAta = publicKey(10);
+    const nonAta = testAddress(10);
     const tokenData = Buffer.alloc(165);
-    owner.toBuffer().copy(tokenData, 32);
-    expect(() => assertDestinationTokenMatchesActiveDestination({
+    Buffer.from(addressBytes(owner)).copy(tokenData, 32);
+    await expect(assertDestinationTokenMatchesActiveDestination({
       config,
       destinationToken: nonAta,
       mint,
       tokenProgram: TOKEN_PROGRAM_ID,
       tokenAccountData: tokenData,
-    })).not.toThrow();
+    })).resolves.toBeUndefined();
 
-    publicKey(11).toBuffer().copy(tokenData, 32);
-    expect(() => assertDestinationTokenMatchesActiveDestination({
+    Buffer.from(addressBytes(testAddress(11))).copy(tokenData, 32);
+    await expect(assertDestinationTokenMatchesActiveDestination({
       config,
       destinationToken: nonAta,
       mint,
       tokenProgram: TOKEN_PROGRAM_ID,
       tokenAccountData: tokenData,
-    })).toThrow('does not belong to the active escape destination');
+    })).rejects.toThrow('does not belong to the active escape destination');
   });
 });
 
@@ -288,12 +437,10 @@ type OracleAccountMeta = {
   role: number;
 };
 
-function localAccountMetas(
-  keys: Array<{ pubkey: PublicKey; isSigner: boolean; isWritable: boolean }>,
-): OracleAccountMeta[] {
-  return keys.map((key) => ({
-    address: key.pubkey.toBase58(),
-    role: (key.isWritable ? 1 : 0) | (key.isSigner ? 2 : 0),
+function localAccountMetas(instruction: Instruction): OracleAccountMeta[] {
+  return (instruction.accounts ?? []).map((account) => ({
+    address: account.address,
+    role: account.role,
   }));
 }
 
@@ -304,22 +451,22 @@ function generatedAccountMetas(accounts: readonly unknown[]): OracleAccountMeta[
 }
 
 describe('pending compromise-lock and cancel instruction parity', () => {
-  const settings = publicKey(20);
-  const smartAccount = publicKey(21);
-  const payer = publicKey(22);
-  const signer = publicKey(23);
-  const pendingTransfer = publicKey(24);
-  const rentDestination = publicKey(25);
-  const sourceToken = publicKey(26);
-  const escrowToken = publicKey(27);
-  const mint = publicKey(28);
+  const settings = testAddress(20);
+  const smartAccount = testAddress(21);
+  const payer = testAddress(22);
+  const signer = testAddress(23);
+  const pendingTransfer = testAddress(24);
+  const rentDestination = testAddress(25);
+  const sourceToken = testAddress(26);
+  const escrowToken = testAddress(27);
+  const mint = testAddress(28);
   const nonce = 99n;
   const payerNoop = {
-    address: payer.toBase58(),
+    address: payer,
     signTransactions: async <T>(transactions: readonly T[]) => transactions,
   };
   const signerNoop = {
-    address: signer.toBase58(),
+    address: signer,
     signTransactions: async <T>(transactions: readonly T[]) => transactions,
   };
 
@@ -331,13 +478,13 @@ describe('pending compromise-lock and cancel instruction parity', () => {
       locked: true,
     });
     const generated = getSetCompromiseLockInstruction({
-      settings: settings.toBase58() as never,
+      settings: settings as never,
       escapeSigner: signerNoop as never,
       locked: true,
-    }, { programAddress: DEFAULT_PROGRAM_ID.toBase58() as never });
-    expect(local.programId.toBase58()).toBe(generated.programAddress);
-    expect(local.data).toEqual(Buffer.from(generated.data));
-    expect(localAccountMetas(local.keys)).toEqual(generatedAccountMetas(generated.accounts));
+    }, { programAddress: DEFAULT_PROGRAM_ID as never });
+    expect(local.programAddress).toBe(generated.programAddress);
+    expect(Buffer.from(local.data ?? [])).toEqual(Buffer.from(generated.data));
+    expect(localAccountMetas(local)).toEqual(generatedAccountMetas(generated.accounts));
   });
 
   it('matches CancelSend token path with writable mint from the SDK', () => {
@@ -358,21 +505,20 @@ describe('pending compromise-lock and cancel instruction parity', () => {
     });
     const generated = getCancelSendInstruction({
       payer: payerNoop as never,
-      settings: settings.toBase58() as never,
-      smartAccount: smartAccount.toBase58() as never,
+      settings: settings as never,
+      smartAccount: smartAccount as never,
       signer: signerNoop as never,
-      pendingTransfer: pendingTransfer.toBase58() as never,
-      rentDestination: rentDestination.toBase58() as never,
-      sourceToken: sourceToken.toBase58() as never,
-      escrowToken: escrowToken.toBase58() as never,
-      mint: mint.toBase58() as never,
+      pendingTransfer: pendingTransfer as never,
+      rentDestination: rentDestination as never,
+      sourceToken: sourceToken as never,
+      escrowToken: escrowToken as never,
+      mint: mint as never,
       nonce,
-    }, { programAddress: DEFAULT_PROGRAM_ID.toBase58() as never });
-    expect(local.programId.toBase58()).toBe(generated.programAddress);
-    expect(local.data).toEqual(Buffer.from(generated.data));
-    expect(localAccountMetas(local.keys)).toEqual(generatedAccountMetas(generated.accounts));
-    const mintMeta = local.keys[8];
-    expect(mintMeta?.isWritable).toBe(true);
+    }, { programAddress: DEFAULT_PROGRAM_ID as never });
+    expect(local.programAddress).toBe(generated.programAddress);
+    expect(Buffer.from(local.data ?? [])).toEqual(Buffer.from(generated.data));
+    expect(localAccountMetas(local)).toEqual(generatedAccountMetas(generated.accounts));
+    expect(local.accounts?.[8]?.role).toBe(AccountRole.WRITABLE);
   });
 
   it('matches CancelOfframp token path with writable mint from the SDK', () => {
@@ -393,37 +539,37 @@ describe('pending compromise-lock and cancel instruction parity', () => {
     });
     const generated = getCancelOfframpInstruction({
       payer: payerNoop as never,
-      settings: settings.toBase58() as never,
-      smartAccount: smartAccount.toBase58() as never,
+      settings: settings as never,
+      smartAccount: smartAccount as never,
       signer: signerNoop as never,
-      pendingOfframp: pendingTransfer.toBase58() as never,
-      rentDestination: rentDestination.toBase58() as never,
-      sourceToken: sourceToken.toBase58() as never,
-      escrowToken: escrowToken.toBase58() as never,
-      mint: mint.toBase58() as never,
+      pendingOfframp: pendingTransfer as never,
+      rentDestination: rentDestination as never,
+      sourceToken: sourceToken as never,
+      escrowToken: escrowToken as never,
+      mint: mint as never,
       nonce,
-    }, { programAddress: DEFAULT_PROGRAM_ID.toBase58() as never });
-    expect(local.programId.toBase58()).toBe(generated.programAddress);
-    expect(local.data).toEqual(Buffer.from(generated.data));
-    expect(localAccountMetas(local.keys)).toEqual(generatedAccountMetas(generated.accounts));
-    expect(local.keys[8]?.isWritable).toBe(true);
+    }, { programAddress: DEFAULT_PROGRAM_ID as never });
+    expect(local.programAddress).toBe(generated.programAddress);
+    expect(Buffer.from(local.data ?? [])).toEqual(Buffer.from(generated.data));
+    expect(localAccountMetas(local)).toEqual(generatedAccountMetas(generated.accounts));
+    expect(local.accounts?.[8]?.role).toBe(AccountRole.WRITABLE);
   });
 });
 
 describe('execute-escape instruction parity with generated Codama builders', () => {
-  const settings = publicKey(12);
-  const escapeConfig = publicKey(13);
-  const smartAccount = publicKey(14);
-  const escapeSigner = publicKey(15);
-  const destination = publicKey(16);
-  const sourceToken = publicKey(17);
-  const destinationToken = publicKey(18);
-  const mint = publicKey(19);
+  const settings = testAddress(12);
+  const escapeConfig = testAddress(13);
+  const smartAccount = testAddress(14);
+  const escapeSigner = testAddress(15);
+  const destination = testAddress(16);
+  const sourceToken = testAddress(17);
+  const destinationToken = testAddress(18);
+  const mint = testAddress(19);
   const accountIndex = 7;
   const accountBump = 249;
   const amount = 0x0102_0304_0506_0708n;
   const noopSigner = {
-    address: escapeSigner.toBase58(),
+    address: escapeSigner,
     signTransactions: async <T>(transactions: readonly T[]) => transactions,
   };
 
@@ -438,25 +584,25 @@ describe('execute-escape instruction parity with generated Codama builders', () 
       accountIndex,
       accountBump,
       lamports: amount,
-      emergencyExitState: SystemProgram.programId,
+      emergencyExitState: SYSTEM_PROGRAM_ADDRESS,
     });
     const generated = getExecuteEscapeSolInstruction({
-      settings: settings.toBase58() as never,
-      escapeConfig: escapeConfig.toBase58() as never,
-      smartAccount: smartAccount.toBase58() as never,
+      settings: settings as never,
+      escapeConfig: escapeConfig as never,
+      smartAccount: smartAccount as never,
       escapeSigner: noopSigner as never,
-      destination: destination.toBase58() as never,
-      systemProgram: SystemProgram.programId.toBase58() as never,
-      emergencyExitState: SystemProgram.programId.toBase58() as never,
+      destination: destination as never,
+      systemProgram: SYSTEM_PROGRAM_ADDRESS as never,
+      emergencyExitState: SYSTEM_PROGRAM_ADDRESS as never,
       accountIndex,
       accountBump,
       lamports: amount,
-    }, { programAddress: DEFAULT_PROGRAM_ID.toBase58() as never });
+    }, { programAddress: DEFAULT_PROGRAM_ID as never });
 
-    expect(local.programId.toBase58()).toBe(generated.programAddress);
-    expect(local.data).toEqual(Buffer.from(generated.data));
-    expect(local.data.toString('hex')).toBe('1b07f90807060504030201');
-    expect(localAccountMetas(local.keys)).toEqual(generatedAccountMetas(generated.accounts));
+    expect(local.programAddress).toBe(generated.programAddress);
+    expect(Buffer.from(local.data ?? [])).toEqual(Buffer.from(generated.data));
+    expect(Buffer.from(local.data ?? []).toString('hex')).toBe('1b07f90807060504030201');
+    expect(localAccountMetas(local)).toEqual(generatedAccountMetas(generated.accounts));
   });
 
   it('matches ExecuteEscapeToken data and account metas from the SDK', () => {
@@ -473,26 +619,26 @@ describe('execute-escape instruction parity with generated Codama builders', () 
       accountIndex,
       accountBump,
       amount,
-      emergencyExitState: SystemProgram.programId,
+      emergencyExitState: SYSTEM_PROGRAM_ADDRESS,
     });
     const generated = getExecuteEscapeTokenInstruction({
-      settings: settings.toBase58() as never,
-      escapeConfig: escapeConfig.toBase58() as never,
-      smartAccount: smartAccount.toBase58() as never,
+      settings: settings as never,
+      escapeConfig: escapeConfig as never,
+      smartAccount: smartAccount as never,
       escapeSigner: noopSigner as never,
-      sourceTokenAccount: sourceToken.toBase58() as never,
-      destinationTokenAccount: destinationToken.toBase58() as never,
-      mint: mint.toBase58() as never,
-      tokenProgram: TOKEN_PROGRAM_ID.toBase58() as never,
-      emergencyExitState: SystemProgram.programId.toBase58() as never,
+      sourceTokenAccount: sourceToken as never,
+      destinationTokenAccount: destinationToken as never,
+      mint: mint as never,
+      tokenProgram: TOKEN_PROGRAM_ID as never,
+      emergencyExitState: SYSTEM_PROGRAM_ADDRESS as never,
       accountIndex,
       accountBump,
       amount,
-    }, { programAddress: DEFAULT_PROGRAM_ID.toBase58() as never });
+    }, { programAddress: DEFAULT_PROGRAM_ID as never });
 
-    expect(local.programId.toBase58()).toBe(generated.programAddress);
-    expect(local.data).toEqual(Buffer.from(generated.data));
-    expect(local.data.toString('hex')).toBe('1a07f90807060504030201');
-    expect(localAccountMetas(local.keys)).toEqual(generatedAccountMetas(generated.accounts));
+    expect(local.programAddress).toBe(generated.programAddress);
+    expect(Buffer.from(local.data ?? [])).toEqual(Buffer.from(generated.data));
+    expect(Buffer.from(local.data ?? []).toString('hex')).toBe('1a07f90807060504030201');
+    expect(localAccountMetas(local)).toEqual(generatedAccountMetas(generated.accounts));
   });
 });

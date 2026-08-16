@@ -1,16 +1,18 @@
 import {
-  Connection,
-  Keypair,
-  PublicKey,
-  SystemProgram,
-  TransactionInstruction,
-} from '@solana/web3.js';
-import { PendingAssetKind } from '@astrolabe/program-v2-sdk';
+  AccountRole,
+  address,
+  type Address,
+  type Instruction,
+  type KeyPairSigner,
+} from '@solana/kit';
 import { Buffer } from 'node:buffer';
 import {
   ASSOCIATED_TOKEN_PROGRAM_ID,
+  PendingAssetKind,
+  SYSTEM_PROGRAM_ADDRESS,
   TOKEN_PROGRAM_ID,
   activeDestination,
+  addressFromBytes,
   assertEd25519EscapeSigner,
   buildCancelOfframpInstruction,
   buildCancelSendInstruction,
@@ -29,8 +31,9 @@ import {
   type PendingOfframpSummary,
   type PendingSendSummary,
 } from './lib.js';
+import type { ExitRpc } from './rpc.js';
 
-export const TOKEN_2022_PROGRAM_ID = new PublicKey(
+export const TOKEN_2022_PROGRAM_ID = address(
   'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb',
 );
 
@@ -105,21 +108,17 @@ export type CompromiseResponseReport = {
   operations: ResponseOperation[];
 };
 
-type ResponseConnection = Pick<
-  Connection,
-  'getAccountInfo' | 'getProgramAccounts' | 'getTokenAccountsByOwner' | 'getMinimumBalanceForRentExemption'
->;
 export type ResponseSubmit = (
-  instructions: TransactionInstruction[],
-  context: { phase: ResponsePhase; target: PublicKey },
+  instructions: Instruction[],
+  context: { phase: ResponsePhase; target: Address },
 ) => Promise<string>;
 export type RunCompromiseResponseParams = {
-  connection: ResponseConnection;
+  connection: ExitRpc;
   rpcUrl: string;
-  programId: PublicKey;
-  settings: PublicKey;
-  escapeSigner: Keypair;
-  feePayer: Keypair;
+  programId: Address;
+  settings: Address;
+  escapeSigner: KeyPairSigner;
+  feePayer: KeyPairSigner;
   accountIndices: number[];
   submit: ResponseSubmit;
   resumeReport?: CompromiseResponseReport;
@@ -128,10 +127,10 @@ export type RunCompromiseResponseParams = {
 };
 
 type TokenSweep = TokenSweepSnapshot & {
-  source: PublicKey;
-  destination: PublicKey;
-  mintKey: PublicKey;
-  tokenProgramKey: PublicKey;
+  source: Address;
+  destination: Address;
+  mintKey: Address;
+  tokenProgramKey: Address;
 };
 
 function message(error: unknown): string {
@@ -149,24 +148,24 @@ function normalizeIndices(indices: number[]): number[] {
 }
 
 function createAtaIdempotent(params: {
-  payer: PublicKey;
-  ata: PublicKey;
-  owner: PublicKey;
-  mint: PublicKey;
-  tokenProgram: PublicKey;
-}): TransactionInstruction {
-  return new TransactionInstruction({
-    programId: ASSOCIATED_TOKEN_PROGRAM_ID,
-    keys: [
-      { pubkey: params.payer, isSigner: true, isWritable: true },
-      { pubkey: params.ata, isSigner: false, isWritable: true },
-      { pubkey: params.owner, isSigner: false, isWritable: false },
-      { pubkey: params.mint, isSigner: false, isWritable: false },
-      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
-      { pubkey: params.tokenProgram, isSigner: false, isWritable: false },
+  payer: Address;
+  ata: Address;
+  owner: Address;
+  mint: Address;
+  tokenProgram: Address;
+}): Instruction {
+  return {
+    programAddress: ASSOCIATED_TOKEN_PROGRAM_ID,
+    accounts: [
+      { address: params.payer, role: AccountRole.WRITABLE_SIGNER },
+      { address: params.ata, role: AccountRole.WRITABLE },
+      { address: params.owner, role: AccountRole.READONLY },
+      { address: params.mint, role: AccountRole.READONLY },
+      { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
+      { address: params.tokenProgram, role: AccountRole.READONLY },
     ],
     data: Buffer.from([1]),
-  });
+  };
 }
 
 function readTokenAmount(data: Buffer): bigint {
@@ -178,22 +177,22 @@ function readTokenAmount(data: Buffer): bigint {
 
 function validateResume(
   report: CompromiseResponseReport,
-  settings: PublicKey,
-  programId: PublicKey,
+  settings: Address,
+  programId: Address,
 ): void {
   if (report.schema !== 'astrolabe-compromise-response/v1') {
     throw new Error(`Unsupported response report schema: ${String(report.schema)}`);
   }
-  if (report.settings !== settings.toBase58() || report.programId !== programId.toBase58()) {
+  if (report.settings !== settings || report.programId !== programId) {
     throw new Error('Resume report settings/program id do not match this response invocation.');
   }
 }
 
 async function enumerateTokenSweeps(params: {
-  connection: ResponseConnection;
-  smartAccount: PublicKey;
+  connection: ExitRpc;
+  smartAccount: Address;
   accountIndex: number;
-  destination: PublicKey;
+  destination: Address;
   attempt: number;
   recordedAt: string;
 }): Promise<{ sweeps: TokenSweep[]; skipped: ResponseOperation[] }> {
@@ -208,49 +207,49 @@ async function enumerateTokenSweeps(params: {
       );
     } catch (error) {
       skipped.push({
-        id: `${params.attempt}:sweep-token-enumeration:${tokenProgram.toBase58()}`,
+        id: `${params.attempt}:sweep-token-enumeration:${tokenProgram}`,
         attempt: params.attempt,
         phase: 'sweep-token',
-        target: tokenProgram.toBase58(),
+        target: tokenProgram,
         status: 'failed',
         error: `Token-account enumeration failed: ${message(error)}`,
-        detail: { accountIndex: params.accountIndex, smartAccount: params.smartAccount.toBase58() },
+        detail: { accountIndex: params.accountIndex, smartAccount: params.smartAccount },
         recordedAt: params.recordedAt,
       });
       continue;
     }
-    for (const { pubkey, account } of result.value) {
+    for (const { pubkey, account } of result) {
       try {
-        const data = Buffer.from(account.data as Buffer);
+        const data = Buffer.from(account.data);
         const amount = readTokenAmount(data);
         if (amount === 0n) continue;
-        const mint = new PublicKey(data.subarray(0, 32));
-        const canonicalSource = deriveAssociatedTokenAddress(params.smartAccount, mint, tokenProgram);
-        if (!canonicalSource.equals(pubkey)) {
+        const mint = addressFromBytes(data.subarray(0, 32));
+        const canonicalSource = await deriveAssociatedTokenAddress(params.smartAccount, mint, tokenProgram);
+        if (canonicalSource !== pubkey) {
           skipped.push({
-            id: `${params.attempt}:sweep-token:${pubkey.toBase58()}`,
+            id: `${params.attempt}:sweep-token:${pubkey}`,
             attempt: params.attempt,
             phase: 'sweep-token',
-            target: pubkey.toBase58(),
+            target: pubkey,
             status: 'skipped',
             error: 'Non-canonical source token account cannot be swept by ExecuteEscapeToken.',
             detail: {
               accountIndex: params.accountIndex,
-              expectedSource: canonicalSource.toBase58(),
+              expectedSource: canonicalSource,
               rawAmount: amount.toString(),
             },
             recordedAt: params.recordedAt,
           });
           continue;
         }
-        const destination = deriveAssociatedTokenAddress(params.destination, mint, tokenProgram);
+        const destination = await deriveAssociatedTokenAddress(params.destination, mint, tokenProgram);
         sweeps.push({
           accountIndex: params.accountIndex,
-          smartAccount: params.smartAccount.toBase58(),
-          sourceToken: pubkey.toBase58(),
-          destinationToken: destination.toBase58(),
-          mint: mint.toBase58(),
-          tokenProgram: tokenProgram.toBase58(),
+          smartAccount: params.smartAccount,
+          sourceToken: pubkey,
+          destinationToken: destination,
+          mint,
+          tokenProgram,
           rawAmount: amount.toString(),
           extensionBearing: data.length > 165,
           frozen: data[108] === 2,
@@ -261,15 +260,15 @@ async function enumerateTokenSweeps(params: {
         });
       } catch (error) {
         skipped.push({
-          id: `${params.attempt}:sweep-token-decode:${pubkey.toBase58()}`,
+          id: `${params.attempt}:sweep-token-decode:${pubkey}`,
           attempt: params.attempt,
           phase: 'sweep-token',
-          target: pubkey.toBase58(),
+          target: pubkey,
           status: 'failed',
           error: `Token-account decode failed: ${message(error)}`,
           detail: {
             accountIndex: params.accountIndex,
-            tokenProgram: tokenProgram.toBase58(),
+            tokenProgram,
           },
           recordedAt: params.recordedAt,
         });
@@ -284,18 +283,18 @@ export async function runCompromiseResponse(
 ): Promise<CompromiseResponseReport> {
   const clock = params.now ?? (() => new Date());
   const startedAt = clock().toISOString();
-  const settingsAddress = params.settings.toBase58();
+  const settingsAddress = params.settings;
   if (params.resumeReport) validateResume(params.resumeReport, params.settings, params.programId);
   const attempt = (params.resumeReport?.attempt ?? 0) + 1;
   const initialIndices = normalizeIndices(params.accountIndices.length ? params.accountIndices : [0]);
 
   const settingsInfo = await params.connection.getAccountInfo(params.settings);
-  if (!settingsInfo || !settingsInfo.owner.equals(params.programId)) {
+  if (!settingsInfo || settingsInfo.owner !== params.programId) {
     throw new Error(`Settings account not found or has wrong owner: ${settingsAddress}`);
   }
   const settingsData = Buffer.from(settingsInfo.data);
   const signers = parseSettings(settingsData);
-  assertEd25519EscapeSigner(signers, params.escapeSigner.publicKey);
+  assertEd25519EscapeSigner(signers, params.escapeSigner.address);
   const initialHeader = parseSettingsHeader(settingsData);
   const activity = await enumeratePendingActivity(params.connection, params.programId, params.settings);
   const accountIndices = normalizeIndices([
@@ -312,10 +311,10 @@ export async function runCompromiseResponse(
     completedAt: null,
     outcome: 'running',
     rpcUrl: params.rpcUrl,
-    programId: params.programId.toBase58(),
+    programId: params.programId,
     settings: settingsAddress,
-    escapeSigner: params.escapeSigner.publicKey.toBase58(),
-    feePayer: params.feePayer.publicKey.toBase58(),
+    escapeSigner: params.escapeSigner.address,
+    feePayer: params.feePayer.address,
     accountIndices,
     lockConfirmed: initialHeader.compromiseLocked,
     destination: null,
@@ -335,15 +334,15 @@ export async function runCompromiseResponse(
   };
   const record = async (
     phase: ResponsePhase,
-    target: PublicKey,
+    target: Address,
     status: ResponseOperationStatus,
     extra: Partial<Pick<ResponseOperation, 'signature' | 'error' | 'detail'>> = {},
   ): Promise<void> => {
     report.operations.push({
-      id: `${attempt}:${phase}:${target.toBase58()}`,
+      id: `${attempt}:${phase}:${target}`,
       attempt,
       phase,
-      target: target.toBase58(),
+      target,
       status,
       ...extra,
       recordedAt: clock().toISOString(),
@@ -362,13 +361,13 @@ export async function runCompromiseResponse(
         buildSetCompromiseLockInstruction({
           programId: params.programId,
           settings: params.settings,
-          escapeSigner: params.escapeSigner.publicKey,
+          escapeSigner: params.escapeSigner.address,
           locked: true,
         }),
       ], { phase: 'lock', target: params.settings });
       const confirmed = await params.connection.getAccountInfo(params.settings);
       report.lockConfirmed = confirmed !== null
-        && confirmed.owner.equals(params.programId)
+        && confirmed.owner === params.programId
         && parseSettingsHeader(Buffer.from(confirmed.data)).compromiseLocked;
       if (!report.lockConfirmed) {
         await record('lock', params.settings, 'failed', {
@@ -382,7 +381,7 @@ export async function runCompromiseResponse(
       try {
         const latest = await params.connection.getAccountInfo(params.settings);
         report.lockConfirmed = latest !== null
-          && latest.owner.equals(params.programId)
+          && latest.owner === params.programId
           && parseSettingsHeader(Buffer.from(latest.data)).compromiseLocked;
       } catch {
         report.lockConfirmed = false;
@@ -419,27 +418,27 @@ export async function runCompromiseResponse(
     }
     try {
       const account = pending.account;
-      const canonicalSmart = deriveSmartAccount(params.settings, account.accountIndex, params.programId)[0];
-      if (canonicalSmart.toBase58() !== account.smartAccount) {
-        throw new Error(`PendingTransfer smart account is non-canonical; expected ${canonicalSmart.toBase58()}`);
+      const [canonicalSmart] = await deriveSmartAccount(params.settings, account.accountIndex, params.programId);
+      if (canonicalSmart !== account.smartAccount) {
+        throw new Error(`PendingTransfer smart account is non-canonical; expected ${canonicalSmart}`);
       }
-      const system = SystemProgram.programId;
+      const system = SYSTEM_PROGRAM_ADDRESS;
       const signature = await params.submit([
         buildCancelSendInstruction({
           programId: params.programId,
           settings: params.settings,
           smartAccount: canonicalSmart,
-          payer: params.feePayer.publicKey,
-          signer: params.escapeSigner.publicKey,
+          payer: params.feePayer.address,
+          signer: params.escapeSigner.address,
           pendingTransfer: target,
-          rentDestination: new PublicKey(account.rentRefundDestination),
+          rentDestination: address(account.rentRefundDestination),
           sourceToken: account.assetKind === PendingAssetKind.Sol
-            ? system : new PublicKey(account.sourceTokenAccount),
+            ? system : address(account.sourceTokenAccount),
           escrowToken: account.assetKind === PendingAssetKind.Sol
-            ? system : new PublicKey(account.escrowTokenAccount),
-          mint: account.assetKind === PendingAssetKind.Sol ? system : new PublicKey(account.mint),
+            ? system : address(account.escrowTokenAccount),
+          mint: account.assetKind === PendingAssetKind.Sol ? system : address(account.mint),
           tokenProgram: account.assetKind === PendingAssetKind.Sol
-            ? system : new PublicKey(account.tokenProgram),
+            ? system : address(account.tokenProgram),
           nonce: account.nonce,
           assetKind: account.assetKind,
         }),
@@ -478,27 +477,27 @@ export async function runCompromiseResponse(
     }
     try {
       const account = pending.account;
-      const canonicalSmart = deriveSmartAccount(params.settings, account.accountIndex, params.programId)[0];
-      if (canonicalSmart.toBase58() !== account.smartAccount) {
-        throw new Error(`PendingOfframp smart account is non-canonical; expected ${canonicalSmart.toBase58()}`);
+      const [canonicalSmart] = await deriveSmartAccount(params.settings, account.accountIndex, params.programId);
+      if (canonicalSmart !== account.smartAccount) {
+        throw new Error(`PendingOfframp smart account is non-canonical; expected ${canonicalSmart}`);
       }
-      const system = SystemProgram.programId;
+      const system = SYSTEM_PROGRAM_ADDRESS;
       const signature = await params.submit([
         buildCancelOfframpInstruction({
           programId: params.programId,
           settings: params.settings,
           smartAccount: canonicalSmart,
-          payer: params.feePayer.publicKey,
-          signer: params.escapeSigner.publicKey,
+          payer: params.feePayer.address,
+          signer: params.escapeSigner.address,
           pendingOfframp: target,
-          rentDestination: new PublicKey(account.rentRefundDestination),
+          rentDestination: address(account.rentRefundDestination),
           sourceToken: account.assetKind === PendingAssetKind.Sol
-            ? system : new PublicKey(account.sourceTokenAccount),
+            ? system : address(account.sourceTokenAccount),
           escrowToken: account.assetKind === PendingAssetKind.Sol
-            ? system : new PublicKey(account.escrowTokenAccount),
-          mint: account.assetKind === PendingAssetKind.Sol ? system : new PublicKey(account.mint),
+            ? system : address(account.escrowTokenAccount),
+          mint: account.assetKind === PendingAssetKind.Sol ? system : address(account.mint),
           tokenProgram: account.assetKind === PendingAssetKind.Sol
-            ? system : new PublicKey(account.tokenProgram),
+            ? system : address(account.tokenProgram),
           nonce: account.nonce,
           assetKind: account.assetKind,
         }),
@@ -518,22 +517,22 @@ export async function runCompromiseResponse(
     }
   }
 
-  const escapeConfig = deriveEscapeConfig(params.settings, params.programId);
-  let destination: PublicKey | null = null;
+  const escapeConfig = await deriveEscapeConfig(params.settings, params.programId);
+  let destination: Address | null = null;
   try {
     const configInfo = await params.connection.getAccountInfo(escapeConfig);
-    if (!configInfo || !configInfo.owner.equals(params.programId)) {
-      throw new Error(`EscapeConfig not found or has wrong owner: ${escapeConfig.toBase58()}`);
+    if (!configInfo || configInfo.owner !== params.programId) {
+      throw new Error(`EscapeConfig not found or has wrong owner: ${escapeConfig}`);
     }
     destination = activeDestination(parseEscapeConfig(Buffer.from(configInfo.data)));
-    report.destination = destination.toBase58();
+    report.destination = destination;
   } catch (error) {
     await record('sweep-config', escapeConfig, 'failed', { error: message(error) });
   }
 
   if (destination) {
     for (const accountIndex of accountIndices) {
-      const [smartAccount, accountBump] = deriveSmartAccount(
+      const [smartAccount, accountBump] = await deriveSmartAccount(
         params.settings,
         accountIndex,
         params.programId,
@@ -589,7 +588,7 @@ export async function runCompromiseResponse(
           try {
             const signature = await params.submit([
               createAtaIdempotent({
-                payer: params.feePayer.publicKey,
+                payer: params.feePayer.address,
                 ata: sweep.destination,
                 owner: destination,
                 mint: sweep.mintKey,
@@ -600,7 +599,7 @@ export async function runCompromiseResponse(
                 settings: params.settings,
                 escapeConfig,
                 smartAccount,
-                escapeSigner: params.escapeSigner.publicKey,
+                escapeSigner: params.escapeSigner.address,
                 sourceToken: sweep.source,
                 destinationToken: sweep.destination,
                 mint: sweep.mintKey,
@@ -609,7 +608,7 @@ export async function runCompromiseResponse(
                 accountBump,
                 amount: 0n,
                 emergencyExitState: initialHeader.eeConfigured
-                  ? deriveEmergencyExitState(params.settings, params.programId) : undefined,
+                  ? await deriveEmergencyExitState(params.settings, params.programId) : undefined,
               }),
             ], { phase: 'sweep-token', target: sweep.source });
             await record('sweep-token', sweep.source, 'succeeded', { signature });
@@ -635,7 +634,7 @@ export async function runCompromiseResponse(
         });
       }
 
-      let rentMinimum: number;
+      let rentMinimum: number | bigint;
       let latestSmart;
       try {
         rentMinimum = await params.connection.getMinimumBalanceForRentExemption(smartInfo.data.length);
@@ -651,7 +650,7 @@ export async function runCompromiseResponse(
       const spendable = balance > BigInt(rentMinimum) ? balance - BigInt(rentMinimum) : 0n;
       report.sweeps.sol.push({
         accountIndex,
-        smartAccount: smartAccount.toBase58(),
+        smartAccount,
         balanceLamports: balance.toString(),
         rentExemptMinimumLamports: rentMinimum.toString(),
         spendableLamports: spendable.toString(),
@@ -669,13 +668,13 @@ export async function runCompromiseResponse(
               settings: params.settings,
               escapeConfig,
               smartAccount,
-              escapeSigner: params.escapeSigner.publicKey,
+              escapeSigner: params.escapeSigner.address,
               destination,
               accountIndex,
               accountBump,
               lamports: 0n,
               emergencyExitState: initialHeader.eeConfigured
-                ? deriveEmergencyExitState(params.settings, params.programId) : undefined,
+                ? await deriveEmergencyExitState(params.settings, params.programId) : undefined,
             }),
           ], { phase: 'sweep-sol', target: smartAccount });
           await record('sweep-sol', smartAccount, 'succeeded', { signature });

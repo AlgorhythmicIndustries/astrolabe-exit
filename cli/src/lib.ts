@@ -1,30 +1,47 @@
 import {
+  AccountRole,
+  address,
+  getAddressDecoder,
+  getAddressEncoder,
+  getProgramDerivedAddress,
+  type Address,
+  type Instruction,
+  type ProgramDerivedAddress,
+} from '@solana/kit';
+import { Buffer } from 'node:buffer';
+import {
   decodePendingOfframp,
   decodePendingTransfer,
-  PENDING_OFFRAMP_ACCOUNT_SIZE,
-  PENDING_TRANSFER_ACCOUNT_SIZE,
   PENDING_OFFRAMP_ACCOUNT_DISCRIMINATOR,
-  PENDING_TRANSFER_ACCOUNT_DISCRIMINATOR,
+  PENDING_OFFRAMP_ACCOUNT_SIZE,
   PENDING_OFFRAMP_SETTINGS_OFFSET,
+  PENDING_TRANSFER_ACCOUNT_DISCRIMINATOR,
+  PENDING_TRANSFER_ACCOUNT_SIZE,
   PENDING_TRANSFER_SETTINGS_OFFSET,
   PendingAssetKind,
-} from '@astrolabe/program-v2-sdk';
-import {
-  PublicKey,
-  SystemProgram,
-  TransactionInstruction,
-  type Connection,
-} from '@solana/web3.js';
-import { Buffer } from 'node:buffer';
+} from './pending.js';
+import type { ExitRpc } from './rpc.js';
 
 export {
+  decodePendingOfframp,
+  decodePendingTransfer,
+  PENDING_OFFRAMP_ACCOUNT_DISCRIMINATOR,
   PENDING_OFFRAMP_ACCOUNT_SIZE,
+  PENDING_OFFRAMP_SETTINGS_OFFSET,
+  PENDING_TRANSFER_ACCOUNT_DISCRIMINATOR,
   PENDING_TRANSFER_ACCOUNT_SIZE,
+  PENDING_TRANSFER_SETTINGS_OFFSET,
+  PendingAssetKind,
 };
 
-export const DEFAULT_PROGRAM_ID = new PublicKey('7v2QZzbXYTw7Qv1UJN1KaMgPhdP6Y9x9WvczYV21a47o');
-export const TOKEN_PROGRAM_ID = new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA');
-export const ASSOCIATED_TOKEN_PROGRAM_ID = new PublicKey(
+/** Base58 encoding of a single discriminator byte for `getProgramAccounts` memcmp. */
+export const PENDING_TRANSFER_DISCRIMINATOR_B58 = '8'; // byte 7
+export const PENDING_OFFRAMP_DISCRIMINATOR_B58 = '9'; // byte 8
+
+export const SYSTEM_PROGRAM_ADDRESS = address('11111111111111111111111111111111');
+export const DEFAULT_PROGRAM_ID = address('7v2QZzbXYTw7Qv1UJN1KaMgPhdP6Y9x9WvczYV21a47o');
+export const TOKEN_PROGRAM_ID = address('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA');
+export const ASSOCIATED_TOKEN_PROGRAM_ID = address(
   'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL',
 );
 
@@ -52,6 +69,33 @@ const SEED_EMERGENCY_EXIT = Buffer.from('emergency_exit');
 const SEED_PENDING_TRANSFER = Buffer.from('pending_transfer');
 const SEED_PENDING_OFFRAMP = Buffer.from('pending_offramp');
 
+const addressEncoder = getAddressEncoder();
+const addressDecoder = getAddressDecoder();
+
+export function addressBytes(value: Address): Uint8Array {
+  return new Uint8Array(addressEncoder.encode(value));
+}
+
+export function addressFromBytes(bytes: Uint8Array): Address {
+  return addressDecoder.decode(bytes);
+}
+
+function meta(accountAddress: Address, role: AccountRole): { address: Address; role: AccountRole } {
+  return { address: accountAddress, role };
+}
+
+function ix(
+  programAddress: Address,
+  accounts: Array<{ address: Address; role: AccountRole }>,
+  data: Uint8Array,
+): Instruction {
+  return { programAddress, accounts, data };
+}
+
+async function derivePda(programId: Address, seeds: Uint8Array[]): Promise<ProgramDerivedAddress> {
+  return getProgramDerivedAddress({ programAddress: programId, seeds });
+}
+
 export type SettingsSigner = {
   keyType: 'ed25519' | 'secp256r1' | `unknown-${number}`;
   identity: string;
@@ -60,8 +104,8 @@ export type SettingsSigner = {
 };
 
 export type EscapeConfig = {
-  destination: PublicKey | null;
-  pendingDestination: PublicKey | null;
+  destination: Address | null;
+  pendingDestination: Address | null;
   pendingActivationTs: bigint;
 };
 
@@ -156,13 +200,13 @@ export type PendingEnumerationError = {
 };
 
 export type EnumeratedPendingSend = {
-  address: PublicKey;
+  address: Address;
   account: ReturnType<typeof decodePendingTransfer>;
   summary: PendingSendSummary;
 };
 
 export type EnumeratedPendingOfframp = {
-  address: PublicKey;
+  address: Address;
   account: ReturnType<typeof decodePendingOfframp>;
   summary: PendingOfframpSummary;
 };
@@ -179,48 +223,52 @@ function maturity(executableAt: bigint, nowUnixSeconds: bigint): {
   return { mature: remaining === 0n, secondsUntilMaturity: remaining.toString() };
 }
 
-export function derivePendingTransfer(
-  settings: PublicKey,
+export async function derivePendingTransfer(
+  settings: Address,
   nonce: bigint,
-  programId: PublicKey,
-): PublicKey {
-  return derivePendingTransferWithBump(settings, nonce, programId)[0];
+  programId: Address,
+): Promise<Address> {
+  return (await derivePendingTransferWithBump(settings, nonce, programId))[0];
 }
 
-function derivePendingTransferWithBump(
-  settings: PublicKey,
+async function derivePendingTransferWithBump(
+  settings: Address,
   nonce: bigint,
-  programId: PublicKey,
-): [PublicKey, number] {
-  return PublicKey.findProgramAddressSync(
-    [SEED_PREFIX, SEED_PENDING_TRANSFER, settings.toBuffer(), writeU64Le(nonce)],
-    programId,
-  );
+  programId: Address,
+): Promise<ProgramDerivedAddress> {
+  return derivePda(programId, [
+    SEED_PREFIX,
+    SEED_PENDING_TRANSFER,
+    addressBytes(settings),
+    writeU64Le(nonce),
+  ]);
 }
 
-export function derivePendingOfframp(
-  settings: PublicKey,
+export async function derivePendingOfframp(
+  settings: Address,
   nonce: bigint,
-  programId: PublicKey,
-): PublicKey {
-  return derivePendingOfframpWithBump(settings, nonce, programId)[0];
+  programId: Address,
+): Promise<Address> {
+  return (await derivePendingOfframpWithBump(settings, nonce, programId))[0];
 }
 
-function derivePendingOfframpWithBump(
-  settings: PublicKey,
+async function derivePendingOfframpWithBump(
+  settings: Address,
   nonce: bigint,
-  programId: PublicKey,
-): [PublicKey, number] {
-  return PublicKey.findProgramAddressSync(
-    [SEED_PREFIX, SEED_PENDING_OFFRAMP, settings.toBuffer(), writeU64Le(nonce)],
-    programId,
-  );
+  programId: Address,
+): Promise<ProgramDerivedAddress> {
+  return derivePda(programId, [
+    SEED_PREFIX,
+    SEED_PENDING_OFFRAMP,
+    addressBytes(settings),
+    writeU64Le(nonce),
+  ]);
 }
 
 export async function enumeratePendingActivity(
-  connection: Pick<Connection, 'getProgramAccounts'>,
-  programId: PublicKey,
-  settings: PublicKey,
+  connection: Pick<ExitRpc, 'getProgramAccounts'>,
+  programId: Address,
+  settings: Address,
   nowUnixSeconds = BigInt(Math.floor(Date.now() / 1000)),
 ): Promise<{
   sends: EnumeratedPendingSend[];
@@ -231,22 +279,23 @@ export async function enumeratePendingActivity(
     connection.getProgramAccounts(programId, {
       filters: [
         { dataSize: PENDING_TRANSFER_ACCOUNT_SIZE },
-        { memcmp: { offset: 0, bytes: '8' } },
-        { memcmp: { offset: PENDING_TRANSFER_SETTINGS_OFFSET, bytes: settings.toBase58() } },
+        { memcmp: { offset: 0, bytes: PENDING_TRANSFER_DISCRIMINATOR_B58 } },
+        { memcmp: { offset: PENDING_TRANSFER_SETTINGS_OFFSET, bytes: settings } },
       ],
     }),
     connection.getProgramAccounts(programId, {
       filters: [
         { dataSize: PENDING_OFFRAMP_ACCOUNT_SIZE },
-        { memcmp: { offset: 0, bytes: '9' } },
-        { memcmp: { offset: PENDING_OFFRAMP_SETTINGS_OFFSET, bytes: settings.toBase58() } },
+        { memcmp: { offset: 0, bytes: PENDING_OFFRAMP_DISCRIMINATOR_B58 } },
+        { memcmp: { offset: PENDING_OFFRAMP_SETTINGS_OFFSET, bytes: settings } },
       ],
     }),
   ]);
 
-  const settingsBase58 = settings.toBase58();
+  const settingsBase58 = settings;
   const errors: PendingEnumerationError[] = [];
-  const sends = sendAccounts.flatMap(({ pubkey, account }) => {
+  const sends: EnumeratedPendingSend[] = [];
+  for (const { pubkey, account } of sendAccounts) {
     try {
       const data = Buffer.from(account.data);
       if (data.length !== PENDING_TRANSFER_ACCOUNT_SIZE
@@ -260,9 +309,9 @@ export async function enumeratePendingActivity(
       if (decoded.version !== 1 || decoded.status !== 0) {
         throw new Error(`unsupported PendingTransfer version/status ${decoded.version}/${decoded.status}`);
       }
-      const [expected, bump] = derivePendingTransferWithBump(settings, decoded.nonce, programId);
-      if (!expected.equals(pubkey) || decoded.bump !== bump) {
-        throw new Error(`non-canonical PDA; expected ${expected.toBase58()}`);
+      const [expected, bump] = await derivePendingTransferWithBump(settings, decoded.nonce, programId);
+      if (expected !== pubkey || decoded.bump !== bump) {
+        throw new Error(`non-canonical PDA; expected ${expected}`);
       }
       if (decoded.recipientGrossAmount === 0n
         || decoded.escrowTargetAmount
@@ -271,11 +320,11 @@ export async function enumeratePendingActivity(
         throw new Error('invalid PendingTransfer amount invariants');
       }
       const timing = maturity(decoded.executableAt, nowUnixSeconds);
-      return [{
+      sends.push({
         address: pubkey,
         account: decoded,
         summary: {
-          address: pubkey.toBase58(),
+          address: pubkey,
           nonce: decoded.nonce.toString(),
           assetKind: assetKindLabel(decoded.assetKind),
           accountIndex: decoded.accountIndex,
@@ -306,21 +355,21 @@ export async function enumeratePendingActivity(
               decoded.expectedRecipientNetAtInitiation < decoded.recipientGrossAmount,
             token2022OrIssuerControlled:
               decoded.assetKind === PendingAssetKind.Token
-              && decoded.tokenProgram !== TOKEN_PROGRAM_ID.toBase58(),
+              && decoded.tokenProgram !== TOKEN_PROGRAM_ID,
           },
         },
-      }];
+      });
     } catch (error) {
       errors.push({
         kind: 'send',
-        address: pubkey.toBase58(),
+        address: pubkey,
         error: error instanceof Error ? error.message : String(error),
       });
-      return [];
     }
-  });
+  }
 
-  const offramps = offrampAccounts.flatMap(({ pubkey, account }) => {
+  const offramps: EnumeratedPendingOfframp[] = [];
+  for (const { pubkey, account } of offrampAccounts) {
     try {
       const data = Buffer.from(account.data);
       if (data.length !== PENDING_OFFRAMP_ACCOUNT_SIZE
@@ -334,9 +383,9 @@ export async function enumeratePendingActivity(
       if (decoded.version !== 1 || decoded.status !== 0) {
         throw new Error(`unsupported PendingOfframp version/status ${decoded.version}/${decoded.status}`);
       }
-      const [expected, bump] = derivePendingOfframpWithBump(settings, decoded.nonce, programId);
-      if (!expected.equals(pubkey) || decoded.bump !== bump) {
-        throw new Error(`non-canonical PDA; expected ${expected.toBase58()}`);
+      const [expected, bump] = await derivePendingOfframpWithBump(settings, decoded.nonce, programId);
+      if (expected !== pubkey || decoded.bump !== bump) {
+        throw new Error(`non-canonical PDA; expected ${expected}`);
       }
       if (
         decoded.amount === 0n
@@ -346,11 +395,11 @@ export async function enumeratePendingActivity(
         throw new Error('invalid PendingOfframp amount invariants');
       }
       const timing = maturity(decoded.executableAt, nowUnixSeconds);
-      return [{
+      offramps.push({
         address: pubkey,
         account: decoded,
         summary: {
-          address: pubkey.toBase58(),
+          address: pubkey,
           nonce: decoded.nonce.toString(),
           assetKind: assetKindLabel(decoded.assetKind),
           accountIndex: decoded.accountIndex,
@@ -369,28 +418,27 @@ export async function enumeratePendingActivity(
             destinationBoundOnlyAtCompletion: true,
             token2022OrIssuerControlled:
               decoded.assetKind === PendingAssetKind.Token
-              && decoded.tokenProgram !== TOKEN_PROGRAM_ID.toBase58(),
+              && decoded.tokenProgram !== TOKEN_PROGRAM_ID,
             sourceDebitExceedsEscrowAmount: decoded.actualSourceDebit > decoded.amount,
           },
         },
-      }];
+      });
     } catch (error) {
       errors.push({
         kind: 'offramp',
-        address: pubkey.toBase58(),
+        address: pubkey,
         error: error instanceof Error ? error.message : String(error),
       });
-      return [];
     }
-  });
+  }
 
   return { sends, offramps, errors };
 }
 
 export async function fetchPendingActivity(
-  connection: Pick<Connection, 'getProgramAccounts'>,
-  programId: PublicKey,
-  settings: PublicKey,
+  connection: Pick<ExitRpc, 'getProgramAccounts'>,
+  programId: Address,
+  settings: Address,
 ): Promise<{
   sends: PendingSendSummary[];
   offramps: PendingOfframpSummary[];
@@ -405,101 +453,99 @@ export async function fetchPendingActivity(
 }
 
 export function buildSetCompromiseLockInstruction(params: {
-  programId: PublicKey;
-  settings: PublicKey;
-  escapeSigner: PublicKey;
+  programId: Address;
+  settings: Address;
+  escapeSigner: Address;
   locked: boolean;
-}): TransactionInstruction {
-  return new TransactionInstruction({
-    programId: params.programId,
-    keys: [
-      { pubkey: params.settings, isSigner: false, isWritable: true },
-      { pubkey: params.escapeSigner, isSigner: true, isWritable: false },
+}): Instruction {
+  return ix(
+    params.programId,
+    [
+      meta(params.settings, AccountRole.WRITABLE),
+      meta(params.escapeSigner, AccountRole.READONLY_SIGNER),
     ],
-    data: Buffer.from([DISCRIMINATOR_SET_COMPROMISE_LOCK, params.locked ? 1 : 0]),
-  });
+    Buffer.from([DISCRIMINATOR_SET_COMPROMISE_LOCK, params.locked ? 1 : 0]),
+  );
 }
 
 export function buildCancelSendInstruction(params: {
-  programId: PublicKey;
-  settings: PublicKey;
-  smartAccount: PublicKey;
-  payer: PublicKey;
-  signer: PublicKey;
-  pendingTransfer: PublicKey;
-  rentDestination: PublicKey;
-  sourceToken: PublicKey;
-  escrowToken: PublicKey;
-  mint: PublicKey;
-  tokenProgram: PublicKey;
+  programId: Address;
+  settings: Address;
+  smartAccount: Address;
+  payer: Address;
+  signer: Address;
+  pendingTransfer: Address;
+  rentDestination: Address;
+  sourceToken: Address;
+  escrowToken: Address;
+  mint: Address;
+  tokenProgram: Address;
   nonce: bigint;
   assetKind: PendingAssetKind;
-}): TransactionInstruction {
+}): Instruction {
   const mintKey = params.assetKind === PendingAssetKind.Token
-    ? { pubkey: params.mint, isSigner: false, isWritable: true }
-    : { pubkey: SystemProgram.programId, isSigner: false, isWritable: false };
-  return new TransactionInstruction({
-    programId: params.programId,
-    keys: [
-      { pubkey: params.payer, isSigner: true, isWritable: true },
-      { pubkey: params.settings, isSigner: false, isWritable: false },
-      { pubkey: params.smartAccount, isSigner: false, isWritable: true },
-      { pubkey: params.signer, isSigner: true, isWritable: false },
-      { pubkey: params.pendingTransfer, isSigner: false, isWritable: true },
-      { pubkey: params.rentDestination, isSigner: false, isWritable: true },
-      { pubkey: params.sourceToken, isSigner: false, isWritable: true },
-      { pubkey: params.escrowToken, isSigner: false, isWritable: true },
+    ? meta(params.mint, AccountRole.WRITABLE)
+    : meta(SYSTEM_PROGRAM_ADDRESS, AccountRole.READONLY);
+  return ix(
+    params.programId,
+    [
+      meta(params.payer, AccountRole.WRITABLE_SIGNER),
+      meta(params.settings, AccountRole.READONLY),
+      meta(params.smartAccount, AccountRole.WRITABLE),
+      meta(params.signer, AccountRole.READONLY_SIGNER),
+      meta(params.pendingTransfer, AccountRole.WRITABLE),
+      meta(params.rentDestination, AccountRole.WRITABLE),
+      meta(params.sourceToken, AccountRole.WRITABLE),
+      meta(params.escrowToken, AccountRole.WRITABLE),
       mintKey,
-      {
-        pubkey: params.assetKind === PendingAssetKind.Token ? params.tokenProgram : SystemProgram.programId,
-        isSigner: false,
-        isWritable: false,
-      },
-      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      meta(
+        params.assetKind === PendingAssetKind.Token ? params.tokenProgram : SYSTEM_PROGRAM_ADDRESS,
+        AccountRole.READONLY,
+      ),
+      meta(SYSTEM_PROGRAM_ADDRESS, AccountRole.READONLY),
     ],
-    data: Buffer.concat([Buffer.from([DISCRIMINATOR_CANCEL_SEND]), writeU64Le(params.nonce)]),
-  });
+    Buffer.concat([Buffer.from([DISCRIMINATOR_CANCEL_SEND]), writeU64Le(params.nonce)]),
+  );
 }
 
 export function buildCancelOfframpInstruction(params: {
-  programId: PublicKey;
-  settings: PublicKey;
-  smartAccount: PublicKey;
-  payer: PublicKey;
-  signer: PublicKey;
-  pendingOfframp: PublicKey;
-  rentDestination: PublicKey;
-  sourceToken: PublicKey;
-  escrowToken: PublicKey;
-  mint: PublicKey;
-  tokenProgram: PublicKey;
+  programId: Address;
+  settings: Address;
+  smartAccount: Address;
+  payer: Address;
+  signer: Address;
+  pendingOfframp: Address;
+  rentDestination: Address;
+  sourceToken: Address;
+  escrowToken: Address;
+  mint: Address;
+  tokenProgram: Address;
   nonce: bigint;
   assetKind: PendingAssetKind;
-}): TransactionInstruction {
+}): Instruction {
   const mintKey = params.assetKind === PendingAssetKind.Token
-    ? { pubkey: params.mint, isSigner: false, isWritable: true }
-    : { pubkey: SystemProgram.programId, isSigner: false, isWritable: false };
-  return new TransactionInstruction({
-    programId: params.programId,
-    keys: [
-      { pubkey: params.payer, isSigner: true, isWritable: true },
-      { pubkey: params.settings, isSigner: false, isWritable: false },
-      { pubkey: params.smartAccount, isSigner: false, isWritable: true },
-      { pubkey: params.signer, isSigner: true, isWritable: false },
-      { pubkey: params.pendingOfframp, isSigner: false, isWritable: true },
-      { pubkey: params.rentDestination, isSigner: false, isWritable: true },
-      { pubkey: params.sourceToken, isSigner: false, isWritable: true },
-      { pubkey: params.escrowToken, isSigner: false, isWritable: true },
+    ? meta(params.mint, AccountRole.WRITABLE)
+    : meta(SYSTEM_PROGRAM_ADDRESS, AccountRole.READONLY);
+  return ix(
+    params.programId,
+    [
+      meta(params.payer, AccountRole.WRITABLE_SIGNER),
+      meta(params.settings, AccountRole.READONLY),
+      meta(params.smartAccount, AccountRole.WRITABLE),
+      meta(params.signer, AccountRole.READONLY_SIGNER),
+      meta(params.pendingOfframp, AccountRole.WRITABLE),
+      meta(params.rentDestination, AccountRole.WRITABLE),
+      meta(params.sourceToken, AccountRole.WRITABLE),
+      meta(params.escrowToken, AccountRole.WRITABLE),
       mintKey,
-      {
-        pubkey: params.assetKind === PendingAssetKind.Token ? params.tokenProgram : SystemProgram.programId,
-        isSigner: false,
-        isWritable: false,
-      },
-      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      meta(
+        params.assetKind === PendingAssetKind.Token ? params.tokenProgram : SYSTEM_PROGRAM_ADDRESS,
+        AccountRole.READONLY,
+      ),
+      meta(SYSTEM_PROGRAM_ADDRESS, AccountRole.READONLY),
     ],
-    data: Buffer.concat([Buffer.from([DISCRIMINATOR_CANCEL_OFFRAMP]), writeU64Le(params.nonce)]),
-  });
+    Buffer.concat([Buffer.from([DISCRIMINATOR_CANCEL_OFFRAMP]), writeU64Le(params.nonce)]),
+  );
 }
 
 export function parseSettings(data: Buffer): SettingsSigner[] {
@@ -520,7 +566,7 @@ export function parseSettings(data: Buffer): SettingsSigner[] {
     const permissionsMask = data[offset + 34];
     signers.push({
       keyType: keyType === 0 ? 'ed25519' : keyType === 1 ? 'secp256r1' : `unknown-${keyType}`,
-      identity: new PublicKey(key.subarray(0, 32)).toBase58(),
+      identity: addressFromBytes(key.subarray(0, 32)),
       permissionsMask,
       canEscape: (permissionsMask & PERMISSION_ESCAPE) !== 0,
     });
@@ -533,18 +579,18 @@ export function parseEscapeConfig(data: Buffer): EscapeConfig {
   if (data.length !== ESCAPE_CONFIG_LEN || data[0] !== ESCAPE_CONFIG_DISCRIMINATOR) {
     throw new Error('Account is not an Astrolabe escape config account.');
   }
-  const destination = new PublicKey(
+  const destination = addressFromBytes(
     data.subarray(ESCAPE_DESTINATION_OFFSET, ESCAPE_DESTINATION_OFFSET + 32),
   );
-  const pendingDestination = new PublicKey(
+  const pendingDestination = addressFromBytes(
     data.subarray(
       ESCAPE_PENDING_DESTINATION_OFFSET,
       ESCAPE_PENDING_DESTINATION_OFFSET + 32,
     ),
   );
   return {
-    destination: destination.equals(PublicKey.default) ? null : destination,
-    pendingDestination: pendingDestination.equals(PublicKey.default) ? null : pendingDestination,
+    destination: destination === SYSTEM_PROGRAM_ADDRESS ? null : destination,
+    pendingDestination: pendingDestination === SYSTEM_PROGRAM_ADDRESS ? null : pendingDestination,
     pendingActivationTs: data.readBigInt64LE(ESCAPE_PENDING_ACTIVATION_TS_OFFSET),
   };
 }
@@ -552,7 +598,7 @@ export function parseEscapeConfig(data: Buffer): EscapeConfig {
 export function activeDestination(
   config: EscapeConfig,
   nowUnixSeconds = BigInt(Math.floor(Date.now() / 1000)),
-): PublicKey {
+): Address {
   if (config.destination) {
     return config.destination;
   }
@@ -564,12 +610,12 @@ export function activeDestination(
 
 export function assertEd25519EscapeSigner(
   signers: SettingsSigner[],
-  escapeSigner: PublicKey,
+  escapeSigner: Address,
 ): void {
-  const match = signers.find((signer) => signer.identity === escapeSigner.toBase58());
+  const match = signers.find((signer) => signer.identity === escapeSigner);
   if (!match) {
     throw new Error(
-      `Escape signer ${escapeSigner.toBase58()} is not registered on this settings account.`,
+      `Escape signer ${escapeSigner} is not registered on this settings account.`,
     );
   }
   if (match.keyType !== 'ed25519') {
@@ -579,7 +625,7 @@ export function assertEd25519EscapeSigner(
   }
   if (!match.canEscape) {
     throw new Error(
-      `Signer ${escapeSigner.toBase58()} is registered but does not have the Escape permission bit.`,
+      `Signer ${escapeSigner} is registered but does not have the Escape permission bit.`,
     );
   }
 }
@@ -595,153 +641,153 @@ export function warnInvalidEscapeSigners(signers: SettingsSigner[]): void {
   }
 }
 
-export function deriveAssociatedTokenAddress(
-  owner: PublicKey,
-  mint: PublicKey,
-  tokenProgram: PublicKey,
-): PublicKey {
-  return PublicKey.findProgramAddressSync(
-    [owner.toBuffer(), tokenProgram.toBuffer(), mint.toBuffer()],
-    ASSOCIATED_TOKEN_PROGRAM_ID,
-  )[0];
+export async function deriveAssociatedTokenAddress(
+  owner: Address,
+  mint: Address,
+  tokenProgram: Address,
+): Promise<Address> {
+  const [ata] = await derivePda(ASSOCIATED_TOKEN_PROGRAM_ID, [
+    addressBytes(owner),
+    addressBytes(tokenProgram),
+    addressBytes(mint),
+  ]);
+  return ata;
 }
 
-export function assertDestinationTokenMatchesActiveDestination(params: {
+export async function assertDestinationTokenMatchesActiveDestination(params: {
   config: EscapeConfig;
-  destinationToken: PublicKey;
-  mint: PublicKey;
-  tokenProgram: PublicKey;
+  destinationToken: Address;
+  mint: Address;
+  tokenProgram: Address;
   tokenAccountData: Buffer | null;
-}): void {
+}): Promise<void> {
   const activeDest = activeDestination(params.config);
-  const expectedAta = deriveAssociatedTokenAddress(activeDest, params.mint, params.tokenProgram);
-  if (params.destinationToken.equals(expectedAta)) {
+  const expectedAta = await deriveAssociatedTokenAddress(activeDest, params.mint, params.tokenProgram);
+  if (params.destinationToken === expectedAta) {
     return;
   }
 
   if (!params.tokenAccountData) {
     throw new Error(
-      `Destination token account ${params.destinationToken.toBase58()} not found. `
-        + `Expected ATA for active escape destination ${activeDest.toBase58()}: ${expectedAta.toBase58()}.`,
+      `Destination token account ${params.destinationToken} not found. `
+        + `Expected ATA for active escape destination ${activeDest}: ${expectedAta}.`,
     );
   }
   if (params.tokenAccountData.length < TOKEN_ACCOUNT_OWNER_OFFSET + 32) {
     throw new Error(
-      `Destination ${params.destinationToken.toBase58()} is not a valid SPL token account.`,
+      `Destination ${params.destinationToken} is not a valid SPL token account.`,
     );
   }
-  const owner = new PublicKey(
+  const owner = addressFromBytes(
     params.tokenAccountData.subarray(
       TOKEN_ACCOUNT_OWNER_OFFSET,
       TOKEN_ACCOUNT_OWNER_OFFSET + 32,
     ),
   );
-  if (!owner.equals(activeDest)) {
+  if (owner !== activeDest) {
     throw new Error(
       'Provided destination token account does not belong to the active escape destination. '
-        + `Active destination: ${activeDest.toBase58()}; token account owner: ${owner.toBase58()}; `
-        + `expected ATA: ${expectedAta.toBase58()}.`,
+        + `Active destination: ${activeDest}; token account owner: ${owner}; `
+        + `expected ATA: ${expectedAta}.`,
     );
   }
 }
 
-export function deriveEscapeConfig(settings: PublicKey, programId: PublicKey): PublicKey {
-  return PublicKey.findProgramAddressSync(
-    [SEED_PREFIX, SEED_ESCAPE_CONFIG, settings.toBuffer()],
-    programId,
-  )[0];
+export async function deriveEscapeConfig(settings: Address, programId: Address): Promise<Address> {
+  const [pda] = await derivePda(programId, [
+    SEED_PREFIX,
+    SEED_ESCAPE_CONFIG,
+    addressBytes(settings),
+  ]);
+  return pda;
 }
 
-export function deriveSmartAccount(
-  settings: PublicKey,
+export async function deriveSmartAccount(
+  settings: Address,
   accountIndex: number,
-  programId: PublicKey,
-): [PublicKey, number] {
-  return PublicKey.findProgramAddressSync(
-    [SEED_PREFIX, settings.toBuffer(), SEED_SMART_ACCOUNT, Buffer.from([accountIndex])],
-    programId,
-  );
+  programId: Address,
+): Promise<ProgramDerivedAddress> {
+  return derivePda(programId, [
+    SEED_PREFIX,
+    addressBytes(settings),
+    SEED_SMART_ACCOUNT,
+    Buffer.from([accountIndex]),
+  ]);
 }
 
-export function deriveEmergencyExitState(
-  settings: PublicKey,
-  programId: PublicKey = DEFAULT_PROGRAM_ID,
-): PublicKey {
-  return PublicKey.findProgramAddressSync(
-    [SEED_PREFIX, SEED_EMERGENCY_EXIT, settings.toBuffer()],
-    programId,
-  )[0];
+export async function deriveEmergencyExitState(
+  settings: Address,
+  programId: Address = DEFAULT_PROGRAM_ID,
+): Promise<Address> {
+  const [pda] = await derivePda(programId, [
+    SEED_PREFIX,
+    SEED_EMERGENCY_EXIT,
+    addressBytes(settings),
+  ]);
+  return pda;
 }
 
 export function buildExecuteEscapeSolInstruction(params: {
-  programId: PublicKey;
-  settings: PublicKey;
-  escapeConfig: PublicKey;
-  smartAccount: PublicKey;
-  escapeSigner: PublicKey;
-  destination: PublicKey;
+  programId: Address;
+  settings: Address;
+  escapeConfig: Address;
+  smartAccount: Address;
+  escapeSigner: Address;
+  destination: Address;
   accountIndex: number;
   accountBump: number;
   lamports: bigint;
-  emergencyExitState?: PublicKey;
-}): TransactionInstruction {
-  return new TransactionInstruction({
-    programId: params.programId,
-    keys: [
-      { pubkey: params.settings, isSigner: false, isWritable: false },
-      { pubkey: params.escapeConfig, isSigner: false, isWritable: true },
-      { pubkey: params.smartAccount, isSigner: false, isWritable: true },
-      { pubkey: params.escapeSigner, isSigner: true, isWritable: false },
-      { pubkey: params.destination, isSigner: false, isWritable: true },
-      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
-      {
-        pubkey: params.emergencyExitState ?? SystemProgram.programId,
-        isSigner: false,
-        isWritable: false,
-      },
+  emergencyExitState?: Address;
+}): Instruction {
+  return ix(
+    params.programId,
+    [
+      meta(params.settings, AccountRole.READONLY),
+      meta(params.escapeConfig, AccountRole.WRITABLE),
+      meta(params.smartAccount, AccountRole.WRITABLE),
+      meta(params.escapeSigner, AccountRole.READONLY_SIGNER),
+      meta(params.destination, AccountRole.WRITABLE),
+      meta(SYSTEM_PROGRAM_ADDRESS, AccountRole.READONLY),
+      meta(params.emergencyExitState ?? SYSTEM_PROGRAM_ADDRESS, AccountRole.READONLY),
     ],
-    data: Buffer.concat([
+    Buffer.concat([
       Buffer.from([DISCRIMINATOR_EXECUTE_ESCAPE_SOL, params.accountIndex, params.accountBump]),
       writeU64Le(params.lamports),
     ]),
-  });
+  );
 }
 
 export function buildExecuteEscapeTokenInstruction(params: {
-  programId: PublicKey;
-  settings: PublicKey;
-  escapeConfig: PublicKey;
-  smartAccount: PublicKey;
-  escapeSigner: PublicKey;
-  sourceToken: PublicKey;
-  destinationToken: PublicKey;
-  mint: PublicKey;
-  tokenProgram: PublicKey;
+  programId: Address;
+  settings: Address;
+  escapeConfig: Address;
+  smartAccount: Address;
+  escapeSigner: Address;
+  sourceToken: Address;
+  destinationToken: Address;
+  mint: Address;
+  tokenProgram: Address;
   accountIndex: number;
   accountBump: number;
   amount: bigint;
-  emergencyExitState?: PublicKey;
-}): TransactionInstruction {
-  return new TransactionInstruction({
-    programId: params.programId,
-    keys: [
-      { pubkey: params.settings, isSigner: false, isWritable: false },
-      { pubkey: params.escapeConfig, isSigner: false, isWritable: true },
-      { pubkey: params.smartAccount, isSigner: false, isWritable: false },
-      { pubkey: params.escapeSigner, isSigner: true, isWritable: false },
-      { pubkey: params.sourceToken, isSigner: false, isWritable: true },
-      { pubkey: params.destinationToken, isSigner: false, isWritable: true },
-      { pubkey: params.mint, isSigner: false, isWritable: false },
-      { pubkey: params.tokenProgram, isSigner: false, isWritable: false },
-      {
-        pubkey: params.emergencyExitState ?? SystemProgram.programId,
-        isSigner: false,
-        isWritable: false,
-      },
+  emergencyExitState?: Address;
+}): Instruction {
+  return ix(
+    params.programId,
+    [
+      meta(params.settings, AccountRole.READONLY),
+      meta(params.escapeConfig, AccountRole.WRITABLE),
+      meta(params.smartAccount, AccountRole.READONLY),
+      meta(params.escapeSigner, AccountRole.READONLY_SIGNER),
+      meta(params.sourceToken, AccountRole.WRITABLE),
+      meta(params.destinationToken, AccountRole.WRITABLE),
+      meta(params.mint, AccountRole.READONLY),
+      meta(params.tokenProgram, AccountRole.READONLY),
+      meta(params.emergencyExitState ?? SYSTEM_PROGRAM_ADDRESS, AccountRole.READONLY),
     ],
-    data: Buffer.concat([
+    Buffer.concat([
       Buffer.from([DISCRIMINATOR_EXECUTE_ESCAPE_TOKEN, params.accountIndex, params.accountBump]),
       writeU64Le(params.amount),
     ]),
-  });
+  );
 }
