@@ -125,6 +125,14 @@ export function parseAmount(value: string | undefined): bigint {
   return BigInt(value);
 }
 
+export function parseAccountIndices(value: string): number[] {
+  const indices = value.split(',').map((part) => Number(part.trim()));
+  if (indices.some((index) => !Number.isInteger(index) || index < 0 || index > 255)) {
+    throw new Error('--account-indices must be a comma-separated list of integers from 0 to 255.');
+  }
+  return indices;
+}
+
 export function parseSettingsHeader(data: Buffer): { compromiseLocked: boolean; eeConfigured: boolean } {
   if (data.length < SETTINGS_HEADER_LEN || data[0] !== SETTINGS_DISCRIMINATOR) {
     throw new Error('Account is not an Astrolabe settings account.');
@@ -433,23 +441,6 @@ export async function enumeratePendingActivity(
   }
 
   return { sends, offramps, errors };
-}
-
-export async function fetchPendingActivity(
-  connection: Pick<ExitRpc, 'getProgramAccounts'>,
-  programId: Address,
-  settings: Address,
-): Promise<{
-  sends: PendingSendSummary[];
-  offramps: PendingOfframpSummary[];
-  errors: PendingEnumerationError[];
-}> {
-  const activity = await enumeratePendingActivity(connection, programId, settings);
-  return {
-    sends: activity.sends.map(({ summary }) => summary),
-    offramps: activity.offramps.map(({ summary }) => summary),
-    errors: activity.errors,
-  };
 }
 
 export function buildSetCompromiseLockInstruction(params: {

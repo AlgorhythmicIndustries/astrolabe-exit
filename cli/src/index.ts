@@ -28,7 +28,8 @@ import {
   deriveSmartAccount,
   decodePendingOfframp,
   decodePendingTransfer,
-  fetchPendingActivity,
+  enumeratePendingActivity,
+  parseAccountIndices,
   parseAmount,
   parseEscapeConfig,
   parseSettings,
@@ -160,14 +161,6 @@ function readResponseReport(path: string): CompromiseResponseReport {
   return JSON.parse(readFileSync(path, 'utf8')) as CompromiseResponseReport;
 }
 
-function parseAccountIndices(value: string): number[] {
-  const indices = value.split(',').map((part) => Number(part.trim()));
-  if (indices.some((index) => !Number.isInteger(index) || index < 0 || index > 255)) {
-    throw new Error('--account-indices must be a comma-separated list of integers from 0 to 255.');
-  }
-  return indices;
-}
-
 async function sendOrPrint(params: {
   rpc: Rpc<SolanaRpcApi>;
   instruction: Instruction;
@@ -227,8 +220,12 @@ program
     const globals = program.opts<CliOptions>();
     const { exitRpc } = createExitRpc(globals.rpc);
     const settings = address(options.settings);
-    const activity = await fetchPendingActivity(exitRpc, programIdFrom(globals), settings);
-    console.log(JSON.stringify(activity, null, 2));
+    const activity = await enumeratePendingActivity(exitRpc, programIdFrom(globals), settings);
+    console.log(JSON.stringify({
+      sends: activity.sends.map(({ summary }) => summary),
+      offramps: activity.offramps.map(({ summary }) => summary),
+      errors: activity.errors,
+    }, null, 2));
   });
 
 program

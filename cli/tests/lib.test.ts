@@ -64,6 +64,7 @@ import {
   deriveAssociatedTokenAddress,
   deriveEscapeConfig,
   deriveSmartAccount,
+  parseAccountIndices,
   parseAmount,
   parseEscapeConfig,
   parseSettings,
@@ -377,6 +378,17 @@ describe('amounts, ATA checks, and PDA derivation', () => {
     expect(parseAmount(undefined)).toBe(0n);
     expect(parseAmount('all')).toBe(0n);
     expect(parseAmount('42')).toBe(42n);
+  });
+
+  it('parses comma-separated account indices from 0 to 255', () => {
+    expect(parseAccountIndices('1,2,3')).toEqual([1, 2, 3]);
+    expect(parseAccountIndices('1, 2, 3')).toEqual([1, 2, 3]);
+    expect(() => parseAccountIndices('1,foo')).toThrow(
+      '--account-indices must be a comma-separated list of integers from 0 to 255.',
+    );
+    expect(() => parseAccountIndices('256')).toThrow(
+      '--account-indices must be a comma-separated list of integers from 0 to 255.',
+    );
   });
 
   it('derives the same EscapeConfig and smart-account PDAs as the SDK', async () => {
