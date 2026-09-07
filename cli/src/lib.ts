@@ -19,6 +19,7 @@ import {
   PENDING_TRANSFER_ACCOUNT_SIZE,
   PENDING_TRANSFER_SETTINGS_OFFSET,
   PendingAssetKind,
+  type PendingTransferAccount,
 } from './pending.js';
 import type { ExitRpc } from './rpc.js';
 
@@ -537,6 +538,56 @@ export function buildCancelOfframpInstruction(params: {
     ],
     Buffer.concat([Buffer.from([DISCRIMINATOR_CANCEL_OFFRAMP]), writeU64Le(params.nonce)]),
   );
+}
+
+export type PendingCancelKind = 'send' | 'offramp';
+
+export const PENDING_CANCEL_LABEL: Record<PendingCancelKind, 'PendingTransfer' | 'PendingOfframp'> = {
+  send: 'PendingTransfer',
+  offramp: 'PendingOfframp',
+};
+
+/**
+ * Cancel instruction for a decoded pending record of either kind. SOL pendings
+ * store `Address::default()` (the system program) in every token slot and the
+ * program requires system placeholders there, so those slots are forced to the
+ * system program regardless of what the account holds.
+ */
+export function buildCancelPendingInstruction(params: {
+  kind: PendingCancelKind;
+  programId: Address;
+  settings: Address;
+  smartAccount: Address;
+  payer: Address;
+  signer: Address;
+  pending: Address;
+  account: Pick<
+    PendingTransferAccount,
+    | 'assetKind'
+    | 'nonce'
+    | 'rentRefundDestination'
+    | 'sourceTokenAccount'
+    | 'escrowTokenAccount'
+    | 'mint'
+    | 'tokenProgram'
+  >;
+}): Instruction {
+  const { kind, pending, account, ...shared } = params;
+  const isSol = account.assetKind === PendingAssetKind.Sol;
+  const tokenSlot = (value: Address): Address => (isSol ? SYSTEM_PROGRAM_ADDRESS : value);
+  const common = {
+    ...shared,
+    rentDestination: account.rentRefundDestination,
+    sourceToken: tokenSlot(account.sourceTokenAccount),
+    escrowToken: tokenSlot(account.escrowTokenAccount),
+    mint: tokenSlot(account.mint),
+    tokenProgram: tokenSlot(account.tokenProgram),
+    nonce: account.nonce,
+    assetKind: account.assetKind,
+  };
+  return kind === 'send'
+    ? buildCancelSendInstruction({ ...common, pendingTransfer: pending })
+    : buildCancelOfframpInstruction({ ...common, pendingOfframp: pending });
 }
 
 export function parseSettings(data: Buffer): SettingsSigner[] {

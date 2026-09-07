@@ -7,18 +7,20 @@ import {
   type Address,
   type Instruction,
   type KeyPairSigner,
+  type Rpc,
+  type SolanaRpcApi,
 } from '@solana/kit';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { Buffer } from 'node:buffer';
 import { keypairFromFile } from './keypair.js';
 import {
   DEFAULT_PROGRAM_ID,
+  PENDING_CANCEL_LABEL,
   TOKEN_PROGRAM_ID,
   activeDestination,
   assertDestinationTokenMatchesActiveDestination,
   assertEd25519EscapeSigner,
-  buildCancelOfframpInstruction,
-  buildCancelSendInstruction,
+  buildCancelPendingInstruction,
   buildExecuteEscapeSolInstruction,
   buildExecuteEscapeTokenInstruction,
   buildSetCompromiseLockInstruction,
@@ -36,6 +38,7 @@ import {
   parseSettingsHeader,
   warnInvalidEscapeSigners,
   type EscapeConfig,
+  type PendingCancelKind,
   type SettingsSigner,
 } from './lib.js';
 import {
@@ -48,15 +51,47 @@ import {
   signInstructions,
   type ExitRpc,
 } from './rpc.js';
-import type { Rpc, SolanaRpcApi } from '@solana/kit';
 
 type CliOptions = {
   rpc: string;
   programId?: string;
 };
 
+type SignerOptions = {
+  settings: string;
+  escapeSigner: string;
+  feePayer?: string;
+};
+
+/** Shared prelude of every signing command: RPC clients, program id, settings PDA, and keypairs. */
+type EscapeContext = {
+  programId: Address;
+  rpc: Rpc<SolanaRpcApi>;
+  exitRpc: ExitRpc;
+  settings: Address;
+  escapeSigner: KeyPairSigner;
+  feePayer: KeyPairSigner;
+  /** Fee payer plus escape signer, deduplicated when they are the same keypair. */
+  signers: KeyPairSigner[];
+};
+
 function programIdFrom(options: CliOptions): Address {
   return options.programId ? address(options.programId) : DEFAULT_PROGRAM_ID;
+}
+
+async function loadEscapeContext(globals: CliOptions, options: SignerOptions): Promise<EscapeContext> {
+  const { rpc, exitRpc } = createExitRpc(globals.rpc);
+  const escapeSigner = await keypairFromFile(options.escapeSigner);
+  const feePayer = options.feePayer ? await keypairFromFile(options.feePayer) : escapeSigner;
+  return {
+    programId: programIdFrom(globals),
+    rpc,
+    exitRpc,
+    settings: address(options.settings),
+    escapeSigner,
+    feePayer,
+    signers: feePayer.address === escapeSigner.address ? [feePayer] : [feePayer, escapeSigner],
+  };
 }
 
 async function assertDestinationTokenMatchesEscapeConfig(
@@ -108,47 +143,81 @@ async function fetchSettingsAndEscapeConfig(
   };
 }
 
-async function sendOrPrintGeneric(params: {
-  rpc: Rpc<SolanaRpcApi>;
-  instruction: Instruction;
-  feePayer: KeyPairSigner;
-  signers: KeyPairSigner[];
-  dryRun?: boolean;
-}): Promise<void> {
-  if (params.dryRun) {
-    const { signed } = await signInstructions({
-      rpc: params.rpc,
-      instructions: [params.instruction],
-      feePayer: params.feePayer,
-      signers: params.signers,
-    });
+/**
+ * Prelude of `escape-sol` / `escape-token`: load settings + escape config,
+ * check the signer holds Escape, and derive the smart account and EE state.
+ */
+async function loadEscapeTarget(context: EscapeContext, accountIndex: number): Promise<{
+  escapeConfig: Address;
+  config: EscapeConfig;
+  smartAccount: Address;
+  accountBump: number;
+  emergencyExitState: Address | undefined;
+}> {
+  const { escapeConfig, config, signers, header } =
+    await fetchSettingsAndEscapeConfig(context.exitRpc, context.settings, context.programId);
+  warnInvalidEscapeSigners(signers);
+  assertEd25519EscapeSigner(signers, context.escapeSigner.address);
+  const [smartAccount, accountBump] = await deriveSmartAccount(
+    context.settings,
+    accountIndex,
+    context.programId,
+  );
+  return {
+    escapeConfig,
+    config,
+    smartAccount,
+    accountBump,
+    emergencyExitState: header.eeConfigured
+      ? await deriveEmergencyExitState(context.settings, context.programId)
+      : undefined,
+  };
+}
+
+async function sendOrPrint(
+  context: EscapeContext,
+  instruction: Instruction,
+  dryRun: boolean | undefined,
+): Promise<void> {
+  const request = {
+    rpc: context.rpc,
+    instructions: [instruction],
+    feePayer: context.feePayer,
+    signers: context.signers,
+  };
+  if (dryRun) {
+    const { signed } = await signInstructions(request);
     console.log(getBase64EncodedWireTransaction(signed));
     return;
   }
-  const sig = await sendAndConfirmInstructions({
-    rpc: params.rpc,
-    instructions: [params.instruction],
-    feePayer: params.feePayer,
-    signers: params.signers,
-  });
-  console.log(sig);
+  console.log(await sendAndConfirmInstructions(request));
 }
 
-async function submitInstructions(params: {
-  rpc: Rpc<SolanaRpcApi>;
-  instructions: Instruction[];
-  feePayer: KeyPairSigner;
-  escapeSigner: KeyPairSigner;
-}): Promise<string> {
-  const signers = params.escapeSigner.address === params.feePayer.address
-    ? [params.feePayer]
-    : [params.feePayer, params.escapeSigner];
-  return sendAndConfirmInstructions({
-    rpc: params.rpc,
-    instructions: params.instructions,
-    feePayer: params.feePayer,
-    signers,
+/** `cancel-pending-send` / `cancel-pending-offramp`: decode the record, build the cancel, send or print. */
+async function cancelPending(
+  context: EscapeContext,
+  kind: PendingCancelKind,
+  pending: Address,
+  dryRun: boolean | undefined,
+): Promise<void> {
+  const label = PENDING_CANCEL_LABEL[kind];
+  const pendingAccount = await context.exitRpc.getAccountInfo(pending);
+  if (!pendingAccount) {
+    throw new Error(`${label} not found: ${pending}`);
+  }
+  const data = Buffer.from(pendingAccount.data);
+  const account = kind === 'send' ? decodePendingTransfer(data) : decodePendingOfframp(data);
+  const instruction = buildCancelPendingInstruction({
+    kind,
+    programId: context.programId,
+    settings: context.settings,
+    smartAccount: account.smartAccount,
+    payer: context.feePayer.address,
+    signer: context.escapeSigner.address,
+    pending,
+    account,
   });
+  await sendOrPrint(context, instruction, dryRun);
 }
 
 function writeReportAtomic(path: string, report: CompromiseResponseReport): void {
@@ -159,25 +228,6 @@ function writeReportAtomic(path: string, report: CompromiseResponseReport): void
 
 function readResponseReport(path: string): CompromiseResponseReport {
   return JSON.parse(readFileSync(path, 'utf8')) as CompromiseResponseReport;
-}
-
-async function sendOrPrint(params: {
-  rpc: Rpc<SolanaRpcApi>;
-  instruction: Instruction;
-  feePayer: KeyPairSigner;
-  escapeSigner: KeyPairSigner;
-  dryRun?: boolean;
-}): Promise<void> {
-  const signers = params.escapeSigner.address === params.feePayer.address
-    ? [params.feePayer]
-    : [params.feePayer, params.escapeSigner];
-  await sendOrPrintGeneric({
-    rpc: params.rpc,
-    instruction: params.instruction,
-    feePayer: params.feePayer,
-    signers,
-    dryRun: params.dryRun,
-  });
 }
 
 const program = new Command();
@@ -236,27 +286,20 @@ program
   .option('--fee-payer <path>', 'Fee payer keypair; defaults to escape signer')
   .option('--dry-run', 'Print a base64 transaction instead of submitting')
   .action(async (options) => {
-    const globals = program.opts<CliOptions>();
-    const programId = programIdFrom(globals);
-    const { rpc, exitRpc } = createExitRpc(globals.rpc);
-    const settings = address(options.settings);
-    const escapeSigner = await keypairFromFile(options.escapeSigner);
-    const feePayer = options.feePayer ? await keypairFromFile(options.feePayer) : escapeSigner;
-    const { signers } = await fetchSettingsAndEscapeConfig(exitRpc, settings, programId);
-    assertEd25519EscapeSigner(signers, escapeSigner.address);
+    const context = await loadEscapeContext(program.opts<CliOptions>(), options);
+    const { signers } = await fetchSettingsAndEscapeConfig(
+      context.exitRpc,
+      context.settings,
+      context.programId,
+    );
+    assertEd25519EscapeSigner(signers, context.escapeSigner.address);
     const instruction = buildSetCompromiseLockInstruction({
-      programId,
-      settings,
-      escapeSigner: escapeSigner.address,
+      programId: context.programId,
+      settings: context.settings,
+      escapeSigner: context.escapeSigner.address,
       locked: !options.unlock,
     });
-    await sendOrPrintGeneric({
-      rpc,
-      instruction,
-      feePayer,
-      signers: feePayer.address === escapeSigner.address ? [feePayer] : [feePayer, escapeSigner],
-      dryRun: options.dryRun,
-    });
+    await sendOrPrint(context, instruction, options.dryRun);
   });
 
 program
@@ -270,30 +313,26 @@ program
   .option('--resume <path>', 'Resume from a prior machine-readable report')
   .action(async (options) => {
     const globals = program.opts<CliOptions>();
-    const programId = programIdFrom(globals);
-    const { rpc, exitRpc } = createExitRpc(globals.rpc);
-    const settings = address(options.settings);
-    const escapeSigner = await keypairFromFile(options.escapeSigner);
-    const feePayer = options.feePayer ? await keypairFromFile(options.feePayer) : escapeSigner;
+    const context = await loadEscapeContext(globals, options);
     const reportPath = options.report
       ?? options.resume
-      ?? `compromise-response-${settings}.json`;
+      ?? `compromise-response-${context.settings}.json`;
     const resumeReport = options.resume ? readResponseReport(options.resume) : undefined;
     const report = await runCompromiseResponse({
-      connection: exitRpc,
+      connection: context.exitRpc,
       rpcUrl: globals.rpc,
-      programId,
-      settings,
-      escapeSigner,
-      feePayer,
+      programId: context.programId,
+      settings: context.settings,
+      escapeSigner: context.escapeSigner,
+      feePayer: context.feePayer,
       accountIndices: parseAccountIndices(options.accountIndices),
       resumeReport,
       onReport: (checkpoint) => writeReportAtomic(reportPath, checkpoint),
-      submit: (instructions) => submitInstructions({
-        rpc,
+      submit: (instructions) => sendAndConfirmInstructions({
+        rpc: context.rpc,
         instructions,
-        feePayer,
-        escapeSigner,
+        feePayer: context.feePayer,
+        signers: context.signers,
       }),
     });
     console.log(JSON.stringify({
@@ -320,40 +359,8 @@ program
   .option('--fee-payer <path>', 'Fee payer keypair; defaults to escape signer')
   .option('--dry-run', 'Print a base64 transaction instead of submitting')
   .action(async (options) => {
-    const globals = program.opts<CliOptions>();
-    const programId = programIdFrom(globals);
-    const { rpc, exitRpc } = createExitRpc(globals.rpc);
-    const settings = address(options.settings);
-    const pendingTransfer = address(options.pendingTransfer);
-    const escapeSigner = await keypairFromFile(options.escapeSigner);
-    const feePayer = options.feePayer ? await keypairFromFile(options.feePayer) : escapeSigner;
-    const pendingAccount = await exitRpc.getAccountInfo(pendingTransfer);
-    if (!pendingAccount) {
-      throw new Error(`PendingTransfer not found: ${pendingTransfer}`);
-    }
-    const pending = decodePendingTransfer(Buffer.from(pendingAccount.data));
-    const instruction = buildCancelSendInstruction({
-      programId,
-      settings,
-      smartAccount: address(pending.smartAccount),
-      payer: feePayer.address,
-      signer: escapeSigner.address,
-      pendingTransfer,
-      rentDestination: address(pending.rentRefundDestination),
-      sourceToken: address(pending.sourceTokenAccount),
-      escrowToken: address(pending.escrowTokenAccount),
-      mint: address(pending.mint),
-      tokenProgram: address(pending.tokenProgram),
-      nonce: pending.nonce,
-      assetKind: pending.assetKind,
-    });
-    await sendOrPrintGeneric({
-      rpc,
-      instruction,
-      feePayer,
-      signers: feePayer.address === escapeSigner.address ? [feePayer] : [feePayer, escapeSigner],
-      dryRun: options.dryRun,
-    });
+    const context = await loadEscapeContext(program.opts<CliOptions>(), options);
+    await cancelPending(context, 'send', address(options.pendingTransfer), options.dryRun);
   });
 
 program
@@ -364,40 +371,8 @@ program
   .option('--fee-payer <path>', 'Fee payer keypair; defaults to escape signer')
   .option('--dry-run', 'Print a base64 transaction instead of submitting')
   .action(async (options) => {
-    const globals = program.opts<CliOptions>();
-    const programId = programIdFrom(globals);
-    const { rpc, exitRpc } = createExitRpc(globals.rpc);
-    const settings = address(options.settings);
-    const pendingOfframp = address(options.pendingOfframp);
-    const escapeSigner = await keypairFromFile(options.escapeSigner);
-    const feePayer = options.feePayer ? await keypairFromFile(options.feePayer) : escapeSigner;
-    const pendingAccount = await exitRpc.getAccountInfo(pendingOfframp);
-    if (!pendingAccount) {
-      throw new Error(`PendingOfframp not found: ${pendingOfframp}`);
-    }
-    const pending = decodePendingOfframp(Buffer.from(pendingAccount.data));
-    const instruction = buildCancelOfframpInstruction({
-      programId,
-      settings,
-      smartAccount: address(pending.smartAccount),
-      payer: feePayer.address,
-      signer: escapeSigner.address,
-      pendingOfframp,
-      rentDestination: address(pending.rentRefundDestination),
-      sourceToken: address(pending.sourceTokenAccount),
-      escrowToken: address(pending.escrowTokenAccount),
-      mint: address(pending.mint),
-      tokenProgram: address(pending.tokenProgram),
-      nonce: pending.nonce,
-      assetKind: pending.assetKind,
-    });
-    await sendOrPrintGeneric({
-      rpc,
-      instruction,
-      feePayer,
-      signers: feePayer.address === escapeSigner.address ? [feePayer] : [feePayer, escapeSigner],
-      dryRun: options.dryRun,
-    });
+    const context = await loadEscapeContext(program.opts<CliOptions>(), options);
+    await cancelPending(context, 'offramp', address(options.pendingOfframp), options.dryRun);
   });
 
 program
@@ -410,38 +385,26 @@ program
   .option('--lamports <amount>', 'Lamports to transfer; omit or use "all" to sweep spendable SOL')
   .option('--dry-run', 'Print a base64 transaction instead of submitting')
   .action(async (options) => {
-    const globals = program.opts<CliOptions>();
-    const programId = programIdFrom(globals);
-    const { rpc, exitRpc } = createExitRpc(globals.rpc);
-    const settings = address(options.settings);
+    const context = await loadEscapeContext(program.opts<CliOptions>(), options);
     const destination = address(options.destination);
-    const escapeSigner = await keypairFromFile(options.escapeSigner);
-    const feePayer = options.feePayer ? await keypairFromFile(options.feePayer) : escapeSigner;
     const accountIndex = Number(options.accountIndex);
-
-    const { escapeConfig, config, signers, header } =
-      await fetchSettingsAndEscapeConfig(exitRpc, settings, programId);
-    warnInvalidEscapeSigners(signers);
-    assertEd25519EscapeSigner(signers, escapeSigner.address);
-    if (activeDestination(config) !== destination) {
+    const target = await loadEscapeTarget(context, accountIndex);
+    if (activeDestination(target.config) !== destination) {
       throw new Error('Provided destination does not match the active escape destination.');
     }
-    const [smartAccount, accountBump] = await deriveSmartAccount(settings, accountIndex, programId);
     const instruction = buildExecuteEscapeSolInstruction({
-      programId,
-      settings,
-      escapeConfig,
-      smartAccount,
-      escapeSigner: escapeSigner.address,
+      programId: context.programId,
+      settings: context.settings,
+      escapeConfig: target.escapeConfig,
+      smartAccount: target.smartAccount,
+      escapeSigner: context.escapeSigner.address,
       destination,
       accountIndex,
-      accountBump,
+      accountBump: target.accountBump,
       lamports: parseAmount(options.lamports),
-      emergencyExitState: header.eeConfigured
-        ? await deriveEmergencyExitState(settings, programId)
-        : undefined,
+      emergencyExitState: target.emergencyExitState,
     });
-    await sendOrPrint({ rpc, instruction, feePayer, escapeSigner, dryRun: options.dryRun });
+    await sendOrPrint(context, instruction, options.dryRun);
   });
 
 program
@@ -457,47 +420,35 @@ program
   .option('--amount <rawAmount>', 'Raw token amount; omit or use "all" to sweep')
   .option('--dry-run', 'Print a base64 transaction instead of submitting')
   .action(async (options) => {
-    const globals = program.opts<CliOptions>();
-    const programId = programIdFrom(globals);
-    const { rpc, exitRpc } = createExitRpc(globals.rpc);
-    const settings = address(options.settings);
-    const escapeSigner = await keypairFromFile(options.escapeSigner);
-    const feePayer = options.feePayer ? await keypairFromFile(options.feePayer) : escapeSigner;
+    const context = await loadEscapeContext(program.opts<CliOptions>(), options);
     const accountIndex = Number(options.accountIndex);
-
-    const { escapeConfig, config, signers, header } =
-      await fetchSettingsAndEscapeConfig(exitRpc, settings, programId);
-    warnInvalidEscapeSigners(signers);
-    assertEd25519EscapeSigner(signers, escapeSigner.address);
+    const target = await loadEscapeTarget(context, accountIndex);
     const destinationToken = address(options.destinationToken);
     const mint = address(options.mint);
     const tokenProgram = address(options.tokenProgram);
     await assertDestinationTokenMatchesEscapeConfig(
-      exitRpc,
-      config,
+      context.exitRpc,
+      target.config,
       destinationToken,
       mint,
       tokenProgram,
     );
-    const [smartAccount, accountBump] = await deriveSmartAccount(settings, accountIndex, programId);
     const instruction = buildExecuteEscapeTokenInstruction({
-      programId,
-      settings,
-      escapeConfig,
-      smartAccount,
-      escapeSigner: escapeSigner.address,
+      programId: context.programId,
+      settings: context.settings,
+      escapeConfig: target.escapeConfig,
+      smartAccount: target.smartAccount,
+      escapeSigner: context.escapeSigner.address,
       sourceToken: address(options.sourceToken),
       destinationToken,
       mint,
       tokenProgram,
       accountIndex,
-      accountBump,
+      accountBump: target.accountBump,
       amount: parseAmount(options.amount),
-      emergencyExitState: header.eeConfigured
-        ? await deriveEmergencyExitState(settings, programId)
-        : undefined,
+      emergencyExitState: target.emergencyExitState,
     });
-    await sendOrPrint({ rpc, instruction, feePayer, escapeSigner, dryRun: options.dryRun });
+    await sendOrPrint(context, instruction, options.dryRun);
   });
 
 program.parseAsync().catch((err: unknown) => {
