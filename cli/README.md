@@ -43,16 +43,46 @@ memcmp filters. It:
 
 1. records every pending amount, maturity, destination/fee binding, and risk field;
 2. confirms the compromise lock before submitting any cancellation;
-3. cancels each pending send and offramp in its own transaction using the
+3. settles a pending escape destination (see below);
+4. cancels each pending send and offramp in its own transaction using the
    accounts bound in the pending state;
-4. enumerates canonical SPL Token and Token-2022 accounts, creates the
+5. enumerates canonical SPL Token and Token-2022 accounts, creates the
    configured destination ATA idempotently, and sweeps each token;
-5. sweeps spendable SOL last while preserving smart-account rent.
+6. sweeps spendable SOL last while preserving smart-account rent.
 
 Failures are recorded per operation and do not prevent independent later
 operations. A failed/unconfirmed lock is the exception: cancellation and sweep
 phases do not start because lock-first ordering could not be established.
 Already-closed pending PDAs and already-empty assets are successful no-ops.
+
+### Pending escape destination
+
+A pending escape destination may have been staged by whoever holds a stolen
+Admin key. Once its 72-hour delay has elapsed, the first sweep promotes it and
+sends funds there. It may equally be your own first destination: the program
+only promotes a pending destination lazily, so a destination you set up and
+never swept from is still stored as pending. `respond` cannot tell these
+apart, so when one is pending it records the address, its activation time and
+whether it has matured, skips the sweeps, and asks you to rerun with one of:
+
+```bash
+  --cancel-escape-destination <PENDING_DESTINATION>   # cancel it, then sweep to the active destination
+  --keep-escape-destination <PENDING_DESTINATION>     # keep it; sweeps go to it once matured
+```
+
+Naming the address means a different pending destination is never touched.
+While the account is compromise-locked, the Escape signer can cancel even a
+matured pending destination, as long as no sweep has promoted it. With no
+active destination left, sweeps stay refused, and staging a new one needs the
+Admin path once the lock is cleared. The same cancel is available on its own:
+
+```bash
+npm start -- cancel-escape-destination \
+  --rpc https://api.mainnet-beta.solana.com \
+  --settings <SETTINGS_PDA> \
+  --pending-destination <PENDING_DESTINATION> \
+  --escape-signer ./escape-signer.json
+```
 
 The JSON report is rewritten atomically after every checkpoint. Resume safely
 by re-reading current chain state:
@@ -110,5 +140,5 @@ Add `--dry-run` to print a base64 transaction instead of submitting. This is use
 - On-chain rules reject any SOL destination other than the active configured escape destination.
 - On-chain rules reject token escapes unless the destination token account is owned by the active configured escape destination.
 - A stolen escape signer can trigger an exit to the user's pre-registered destination, but cannot redirect funds to the attacker unless the destination wallet is also compromised.
-- Destination setup and changes must be authorized through the normal admin path and activate only after the on-chain delay.
+- Destination setup and changes must be authorized through the normal admin path and activate only after the on-chain delay. The Escape signer can cancel a pending change but never stage one.
 - Only **Ed25519** signers may be registered with the `Escape` permission; passkeys cannot hold `Escape` (enforced on-chain and in this CLI).

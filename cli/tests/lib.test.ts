@@ -21,6 +21,7 @@ import {
   decodePendingTransfer as decodeSdkPendingTransfer,
   deriveEscapeConfigPda as deriveSdkEscapeConfigPda,
   deriveSmartAccountPda as deriveSdkSmartAccountPda,
+  getCancelEscapeDestinationInstruction,
   getCancelOfframpInstruction,
   getCancelSendInstruction,
   getExecuteEscapeSolInstruction,
@@ -54,6 +55,7 @@ import {
   addressBytes,
   assertDestinationTokenMatchesActiveDestination,
   assertEd25519EscapeSigner,
+  buildCancelEscapeDestinationInstruction,
   buildCancelOfframpInstruction,
   buildCancelSendInstruction,
   buildExecuteEscapeSolInstruction,
@@ -340,14 +342,14 @@ describe('EscapeConfig golden layout and destination resolution', () => {
     });
   });
 
-  it('keeps an existing active destination while a change is pending', () => {
+  it('keeps the active destination until a pending change matures, then promotes it', () => {
     const config = parseEscapeConfig(escapeConfigFixture({
       destination: active,
       pendingDestination: pending,
       pendingActivationTs: 100n,
     }));
     expect(activeDestination(config, 99n)).toBe(active);
-    expect(activeDestination(config, 100n)).toBe(active);
+    expect(activeDestination(config, 100n)).toBe(pending);
   });
 
   it('activates the initial pending destination only at its timestamp', () => {
@@ -497,6 +499,28 @@ describe('pending compromise-lock and cancel instruction parity', () => {
     expect(local.programAddress).toBe(generated.programAddress);
     expect(Buffer.from(local.data ?? [])).toEqual(Buffer.from(generated.data));
     expect(localAccountMetas(local)).toEqual(generatedAccountMetas(generated.accounts));
+  });
+
+  it('matches CancelEscapeDestination signed by the Escape key from the SDK', () => {
+    const escapeConfig = testAddress(29);
+    const local = buildCancelEscapeDestinationInstruction({
+      programId: DEFAULT_PROGRAM_ID,
+      settings,
+      escapeConfig,
+      escapeSigner: signer,
+    });
+    const generated = getCancelEscapeDestinationInstruction({
+      settings: settings as never,
+      escapeConfig: escapeConfig as never,
+      authority: signerNoop as never,
+    }, { programAddress: DEFAULT_PROGRAM_ID as never });
+    // Omitted optional accounts (EE state, passkey sysvars) are program-address placeholders.
+    const generatedRequired = generatedAccountMetas(generated.accounts)
+      .filter((account) => account.address !== DEFAULT_PROGRAM_ID);
+    expect(generated.accounts).toHaveLength(generatedRequired.length + 3);
+    expect(local.programAddress).toBe(generated.programAddress);
+    expect(Buffer.from(local.data ?? [])).toEqual(Buffer.from(generated.data));
+    expect(localAccountMetas(local)).toEqual(generatedRequired);
   });
 
   it('matches CancelSend token path with writable mint from the SDK', () => {

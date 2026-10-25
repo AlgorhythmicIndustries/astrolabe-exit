@@ -18,6 +18,8 @@ import {
   ESCAPE_CONFIG_DISCRIMINATOR,
   ESCAPE_CONFIG_LEN,
   ESCAPE_DESTINATION_OFFSET,
+  ESCAPE_PENDING_ACTIVATION_TS_OFFSET,
+  ESCAPE_PENDING_DESTINATION_OFFSET,
   PERMISSION_ESCAPE,
   PENDING_OFFRAMP_ACCOUNT_SIZE,
   PENDING_TRANSFER_ACCOUNT_SIZE,
@@ -39,11 +41,13 @@ import {
 import {
   runCompromiseResponse,
   type CompromiseResponseReport,
+  type EscapeDestinationDecision,
   type ResponsePhase,
 } from '../src/response.js';
 import type { AccountInfo, ExitRpc } from '../src/rpc.js';
 
 const addressDecoder = getAddressDecoder();
+const NOW_SECONDS = 1_700_000_000n;
 
 function key(fill: number): Address {
   return addressDecoder.decode(Uint8Array.from({ length: 32 }, () => fill));
@@ -201,6 +205,8 @@ async function createHarness(params: {
   offrampCount?: number;
   withToken?: boolean;
   locked?: boolean;
+  pendingDestination?: Address;
+  pendingActivationTs?: bigint;
 }) {
   const escapeSigner = await generateKeyPairSigner();
   const feePayer = await generateKeyPairSigner();
@@ -209,6 +215,14 @@ async function createHarness(params: {
   const [smart] = await deriveSmartAccount(settings, 0, DEFAULT_PROGRAM_ID);
   const settingsBuffer = settingsData(escapeSigner.address, params.locked);
   const escapeConfig = await deriveEscapeConfig(settings, DEFAULT_PROGRAM_ID);
+  const escapeConfigBuffer = escapeConfigData(settings, destination);
+  if (params.pendingDestination) {
+    writeAddress(escapeConfigBuffer, ESCAPE_PENDING_DESTINATION_OFFSET, params.pendingDestination);
+    escapeConfigBuffer.writeBigInt64LE(
+      params.pendingActivationTs ?? 0n,
+      ESCAPE_PENDING_ACTIVATION_TS_OFFSET,
+    );
+  }
   const sends = new Map<string, Buffer>();
   const offramps = new Map<string, Buffer>();
   for (let i = 0; i < (params.sendCount ?? 1); i += 1) {
@@ -238,7 +252,7 @@ async function createHarness(params: {
     },
     getAccountInfo: async (accountAddress) => {
       if (accountAddress === settings) return account(settingsBuffer);
-      if (accountAddress === escapeConfig) return account(escapeConfigData(settings, destination));
+      if (accountAddress === escapeConfig) return account(escapeConfigBuffer);
       if (accountAddress === smart) return account(Buffer.alloc(0), DEFAULT_PROGRAM_ID, smartLamports);
       if (accountAddress === sourceToken) return account(sourceData, TOKEN_PROGRAM_ID);
       if (sends.has(accountAddress)) return account(sends.get(accountAddress)!);
@@ -259,6 +273,9 @@ async function createHarness(params: {
   ): Promise<string> => {
     phases.push(context.phase);
     if (context.phase === 'lock') settingsBuffer[SETTINGS_COMPROMISE_LOCK_OFFSET] = 1;
+    if (context.phase === 'cancel-escape-destination') {
+      escapeConfigBuffer.fill(0, ESCAPE_PENDING_DESTINATION_OFFSET);
+    }
     if (context.phase === 'cancel-send') sends.delete(context.target);
     if (context.phase === 'cancel-offramp') offramps.delete(context.target);
     if (context.phase === 'sweep-token') sourceData.writeBigUInt64LE(0n, 64);
@@ -269,6 +286,7 @@ async function createHarness(params: {
   const run = (overrides: {
     submit?: typeof defaultSubmit;
     resumeReport?: CompromiseResponseReport;
+    escapeDestinationDecision?: EscapeDestinationDecision;
   } = {}) => runCompromiseResponse({
     connection,
     rpcUrl: 'http://localhost:8899',
@@ -279,11 +297,15 @@ async function createHarness(params: {
     accountIndices: [0],
     submit: overrides.submit ?? defaultSubmit,
     resumeReport: overrides.resumeReport,
+    escapeDestinationDecision: overrides.escapeDestinationDecision,
+    now: () => new Date(Number(NOW_SECONDS) * 1000),
   });
 
   return {
     connection,
     settings,
+    destination,
+    escapeConfigBuffer,
     sends,
     offramps,
     sourceData,
@@ -406,6 +428,99 @@ describe('lock-first compromise response', () => {
       expect.objectContaining({ phase: 'cancel-send', status: 'failed' }),
       expect.objectContaining({ phase: 'sweep-token', status: 'failed' }),
       expect.objectContaining({ phase: 'sweep-sol', status: 'succeeded' }),
+    ]));
+    expect(report.outcome).toBe('partial');
+  });
+
+  it('holds sweeps while a pending escape destination has no operator decision', async () => {
+    const staged = key(60);
+    const harness = await createHarness({
+      pendingDestination: staged,
+      pendingActivationTs: NOW_SECONDS - 10n,
+    });
+    const report = await harness.run();
+    expect(harness.phases).toEqual(['lock', 'cancel-send', 'cancel-offramp']);
+    const current = report.operations.filter((operation) => operation.attempt === 1);
+    expect(current.find((operation) => operation.phase === 'cancel-escape-destination'))
+      .toMatchObject({
+        status: 'skipped',
+        detail: { pendingDestination: staged, activeDestination: harness.destination, matured: true },
+      });
+    expect(current.find((operation) => operation.phase === 'sweep-config')).toMatchObject({
+      status: 'skipped',
+      error: expect.stringContaining(`--cancel-escape-destination ${staged}`),
+    });
+    expect(report.destination).toBeNull();
+    expect(report.outcome).toBe('partial');
+  });
+
+  it('cancels the named pending escape destination before cancellations and sweeps', async () => {
+    const staged = key(60);
+    const harness = await createHarness({
+      pendingDestination: staged,
+      pendingActivationTs: NOW_SECONDS - 10n,
+    });
+    const report = await harness.run({
+      escapeDestinationDecision: { action: 'cancel', pendingDestination: staged },
+    });
+    expect(harness.phases).toEqual([
+      'lock', 'cancel-escape-destination', 'cancel-send', 'cancel-offramp', 'sweep-token', 'sweep-sol',
+    ]);
+    expect(report.destination).toBe(harness.destination);
+    expect(report.outcome).toBe('complete');
+  });
+
+  it('touches nothing when the named destination is not the one pending', async () => {
+    const harness = await createHarness({
+      pendingDestination: key(60),
+      pendingActivationTs: NOW_SECONDS + 1_000n,
+    });
+    const report = await harness.run({
+      escapeDestinationDecision: { action: 'cancel', pendingDestination: key(61) },
+    });
+    expect(harness.phases).not.toContain('cancel-escape-destination');
+    expect(harness.phases).not.toContain('sweep-sol');
+    expect(report.outcome).toBe('partial');
+  });
+
+  it('sweeps to a kept pending destination once it has matured', async () => {
+    const staged = key(60);
+    const harness = await createHarness({
+      pendingDestination: staged,
+      pendingActivationTs: NOW_SECONDS - 10n,
+    });
+    const report = await harness.run({
+      escapeDestinationDecision: { action: 'keep', pendingDestination: staged },
+    });
+    expect(harness.phases).toEqual(['lock', 'cancel-send', 'cancel-offramp', 'sweep-token', 'sweep-sol']);
+    expect(report.operations).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        phase: 'cancel-escape-destination',
+        status: 'already-complete',
+        detail: expect.objectContaining({ reason: 'kept-by-operator' }),
+      }),
+    ]));
+    expect(report.destination).toBe(staged);
+    expect(report.outcome).toBe('complete');
+  });
+
+  it('holds sweeps when cancelling the pending destination fails', async () => {
+    const staged = key(60);
+    const harness = await createHarness({
+      pendingDestination: staged,
+      pendingActivationTs: NOW_SECONDS - 10n,
+    });
+    const report = await harness.run({
+      escapeDestinationDecision: { action: 'cancel', pendingDestination: staged },
+      submit: async (instructions, context) => {
+        if (context.phase === 'cancel-escape-destination') throw new Error('cancel rejected');
+        return harness.defaultSubmit(instructions, context);
+      },
+    });
+    expect(harness.phases).not.toContain('sweep-sol');
+    expect(report.operations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ phase: 'cancel-escape-destination', status: 'failed' }),
+      expect.objectContaining({ phase: 'sweep-config', status: 'skipped' }),
     ]));
     expect(report.outcome).toBe('partial');
   });

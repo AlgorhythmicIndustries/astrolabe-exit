@@ -51,6 +51,7 @@ export const ESCAPE_CONFIG_DISCRIMINATOR = 6;
 export const SETTINGS_HEADER_LEN = 24;
 export const SETTINGS_COMPROMISE_LOCK_OFFSET = 5;
 export const DISCRIMINATOR_SET_COMPROMISE_LOCK = 35;
+export const DISCRIMINATOR_CANCEL_ESCAPE_DESTINATION = 25;
 export const DISCRIMINATOR_CANCEL_SEND = 30;
 export const DISCRIMINATOR_CANCEL_OFFRAMP = 33;
 export const SETTINGS_SIGNER_LEN = 35;
@@ -460,6 +461,29 @@ export function buildSetCompromiseLockInstruction(params: {
   );
 }
 
+/**
+ * CancelEscapeDestination signed by the Escape key. While compromise-locked
+ * this also cancels a pending destination whose delay has elapsed, as long as
+ * no sweep has promoted it. The Escape path skips the EE freeze guard, so no
+ * EE state account is passed.
+ */
+export function buildCancelEscapeDestinationInstruction(params: {
+  programId: Address;
+  settings: Address;
+  escapeConfig: Address;
+  escapeSigner: Address;
+}): Instruction {
+  return ix(
+    params.programId,
+    [
+      meta(params.settings, AccountRole.WRITABLE),
+      meta(params.escapeConfig, AccountRole.WRITABLE),
+      meta(params.escapeSigner, AccountRole.READONLY_SIGNER),
+    ],
+    Buffer.from([DISCRIMINATOR_CANCEL_ESCAPE_DESTINATION]),
+  );
+}
+
 export function buildCancelSendInstruction(params: {
   programId: Address;
   settings: Address;
@@ -482,7 +506,7 @@ export function buildCancelSendInstruction(params: {
     params.programId,
     [
       meta(params.payer, AccountRole.WRITABLE_SIGNER),
-      meta(params.settings, AccountRole.READONLY),
+      meta(params.settings, AccountRole.WRITABLE),
       meta(params.smartAccount, AccountRole.WRITABLE),
       meta(params.signer, AccountRole.READONLY_SIGNER),
       meta(params.pendingTransfer, AccountRole.WRITABLE),
@@ -522,7 +546,7 @@ export function buildCancelOfframpInstruction(params: {
     params.programId,
     [
       meta(params.payer, AccountRole.WRITABLE_SIGNER),
-      meta(params.settings, AccountRole.READONLY),
+      meta(params.settings, AccountRole.WRITABLE),
       meta(params.smartAccount, AccountRole.WRITABLE),
       meta(params.signer, AccountRole.READONLY_SIGNER),
       meta(params.pendingOfframp, AccountRole.WRITABLE),
@@ -637,15 +661,16 @@ export function parseEscapeConfig(data: Buffer): EscapeConfig {
   };
 }
 
+/** Mirrors the program's lazy promotion: a matured pending destination replaces the active one. */
 export function activeDestination(
   config: EscapeConfig,
   nowUnixSeconds = BigInt(Math.floor(Date.now() / 1000)),
 ): Address {
-  if (config.destination) {
-    return config.destination;
-  }
   if (config.pendingDestination && config.pendingActivationTs <= nowUnixSeconds) {
     return config.pendingDestination;
+  }
+  if (config.destination) {
+    return config.destination;
   }
   throw new Error('Escape destination is not active yet.');
 }

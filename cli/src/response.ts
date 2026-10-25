@@ -14,6 +14,7 @@ import {
   activeDestination,
   addressFromBytes,
   assertEd25519EscapeSigner,
+  buildCancelEscapeDestinationInstruction,
   buildCancelPendingInstruction,
   buildExecuteEscapeSolInstruction,
   buildExecuteEscapeTokenInstruction,
@@ -27,6 +28,7 @@ import {
   parseSettings,
   parseSettingsHeader,
   type EnumeratedPendingOfframp,
+  type EscapeConfig,
   type EnumeratedPendingSend,
   type PendingCancelKind,
   type PendingEnumerationError,
@@ -41,6 +43,7 @@ export const TOKEN_2022_PROGRAM_ID = address(
 
 export type ResponsePhase =
   | 'lock'
+  | 'cancel-escape-destination'
   | 'cancel-send'
   | 'cancel-offramp'
   | 'sweep-config'
@@ -114,6 +117,12 @@ export type ResponseSubmit = (
   instructions: Instruction[],
   context: { phase: ResponsePhase; target: Address },
 ) => Promise<string>;
+/** The operator's call on a pending escape destination, named so a different one is not touched. */
+export type EscapeDestinationDecision = {
+  action: 'cancel' | 'keep';
+  pendingDestination: Address;
+};
+
 export type RunCompromiseResponseParams = {
   connection: ExitRpc;
   rpcUrl: string;
@@ -123,6 +132,7 @@ export type RunCompromiseResponseParams = {
   feePayer: KeyPairSigner;
   accountIndices: number[];
   submit: ResponseSubmit;
+  escapeDestinationDecision?: EscapeDestinationDecision;
   resumeReport?: CompromiseResponseReport;
   onReport?: (report: CompromiseResponseReport) => void | Promise<void>;
   now?: () => Date;
@@ -137,6 +147,10 @@ type TokenSweep = TokenSweepSnapshot & {
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function unixSeconds(date: Date): bigint {
+  return BigInt(Math.floor(date.getTime() / 1000));
 }
 
 function normalizeIndices(indices: number[]): number[] {
@@ -292,6 +306,8 @@ type ResponseContext = {
   header: SettingsHeader;
   activity: PendingActivity;
   clock: () => Date;
+  /** Set when sweeping could promote a pending escape destination nobody vouched for. */
+  sweepHold: string | null;
   persist: () => Promise<void>;
   record: (
     phase: ResponsePhase,
@@ -302,8 +318,9 @@ type ResponseContext = {
 };
 
 /**
- * Lock first, cancel every pending send/offramp, sweep configured Escape
- * assets, then re-enumerate to grade the outcome. Each phase records every
+ * Lock first, settle any pending escape destination, cancel every pending
+ * send/offramp, sweep configured Escape assets, then re-enumerate to grade
+ * the outcome. Each phase records every
  * operation into `report.operations` and checkpoints through `onReport`, so a
  * rerun with `resumeReport` is idempotent.
  */
@@ -320,6 +337,7 @@ export async function runCompromiseResponse(
     return context.report;
   }
 
+  await runEscapeDestinationPhase(context);
   await runCancelPhases(context);
   await runSweepPhases(context);
   await runVerification(context);
@@ -391,7 +409,7 @@ async function loadResponseContext(params: RunCompromiseResponseParams): Promise
   };
   await persist();
 
-  return { params, report, attempt, header, activity, clock, persist, record };
+  return { params, report, attempt, header, activity, clock, sweepHold: null, persist, record };
 }
 
 async function readCompromiseLocked(context: ResponseContext): Promise<boolean> {
@@ -441,7 +459,83 @@ async function runLockPhase(context: ResponseContext): Promise<void> {
   }
 }
 
-/** Phase 2: cancel every enumerated pending send, then every pending offramp. */
+async function readEscapeConfig(
+  context: ResponseContext,
+  escapeConfig: Address,
+): Promise<EscapeConfig | null> {
+  const { params } = context;
+  const info = await params.connection.getAccountInfo(escapeConfig);
+  if (!info || info.owner !== params.programId) return null;
+  return parseEscapeConfig(Buffer.from(info.data));
+}
+
+/**
+ * Phase 2: whoever compromised the account may have staged the pending escape
+ * destination, and once matured the first sweep promotes it. It may equally
+ * be the user's own first destination, which only a sweep ever promotes. So
+ * the operator names it to cancel or keep; until then sweeps are held.
+ */
+async function runEscapeDestinationPhase(context: ResponseContext): Promise<void> {
+  const { params, record } = context;
+  const phase = 'cancel-escape-destination';
+  const escapeConfig = await deriveEscapeConfig(params.settings, params.programId);
+  let config;
+  try {
+    config = await readEscapeConfig(context, escapeConfig);
+  } catch (error) {
+    context.sweepHold = `EscapeConfig preflight failed: ${message(error)}`;
+    await record(phase, escapeConfig, 'failed', { error: context.sweepHold });
+    return;
+  }
+  const pending = config?.pendingDestination;
+  if (!config || !pending) return;
+
+  const detail = {
+    pendingDestination: pending,
+    activeDestination: config.destination,
+    pendingActivationTs: config.pendingActivationTs.toString(),
+    matured: config.pendingActivationTs <= unixSeconds(context.clock()),
+  };
+  const decision = params.escapeDestinationDecision;
+  if (decision?.pendingDestination !== pending) {
+    context.sweepHold = `Pending escape destination ${pending} needs a decision: rerun with `
+      + `--cancel-escape-destination ${pending} or --keep-escape-destination ${pending}.`;
+    await record(phase, escapeConfig, 'skipped', { error: context.sweepHold, detail });
+    return;
+  }
+  if (decision.action === 'keep') {
+    await record(phase, escapeConfig, 'already-complete', {
+      detail: { ...detail, reason: 'kept-by-operator' },
+    });
+    return;
+  }
+  try {
+    const signature = await params.submit([
+      buildCancelEscapeDestinationInstruction({
+        programId: params.programId,
+        settings: params.settings,
+        escapeConfig,
+        escapeSigner: params.escapeSigner.address,
+      }),
+    ], { phase, target: escapeConfig });
+    await record(phase, escapeConfig, 'succeeded', { signature, detail });
+  } catch (error) {
+    let latest;
+    try {
+      latest = await readEscapeConfig(context, escapeConfig);
+    } catch {
+      latest = config;
+    }
+    if (latest?.pendingDestination !== pending) {
+      await record(phase, escapeConfig, 'already-complete', { error: message(error), detail });
+      return;
+    }
+    context.sweepHold = `Cancelling pending escape destination ${pending} failed: ${message(error)}`;
+    await record(phase, escapeConfig, 'failed', { error: context.sweepHold, detail });
+  }
+}
+
+/** Phase 3: cancel every enumerated pending send, then every pending offramp. */
 async function runCancelPhases(context: ResponseContext): Promise<void> {
   for (const pending of context.activity.sends) {
     await cancelPending(context, { kind: 'send', ...pending });
@@ -516,17 +610,21 @@ async function cancelPending(
   }
 }
 
-/** Phase 3: resolve the escape destination, then sweep tokens and SOL from every smart account. */
+/** Phase 4: resolve the escape destination, then sweep tokens and SOL from every smart account. */
 async function runSweepPhases(context: ResponseContext): Promise<void> {
   const { params, report, record } = context;
   const escapeConfig = await deriveEscapeConfig(params.settings, params.programId);
+  if (context.sweepHold) {
+    await record('sweep-config', escapeConfig, 'skipped', { error: context.sweepHold });
+    return;
+  }
   let destination: Address | null = null;
   try {
-    const configInfo = await params.connection.getAccountInfo(escapeConfig);
-    if (!configInfo || configInfo.owner !== params.programId) {
+    const config = await readEscapeConfig(context, escapeConfig);
+    if (!config) {
       throw new Error(`EscapeConfig not found or has wrong owner: ${escapeConfig}`);
     }
-    destination = activeDestination(parseEscapeConfig(Buffer.from(configInfo.data)));
+    destination = activeDestination(config, unixSeconds(context.clock()));
     report.destination = destination;
   } catch (error) {
     await record('sweep-config', escapeConfig, 'failed', { error: message(error) });

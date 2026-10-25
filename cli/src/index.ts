@@ -20,6 +20,7 @@ import {
   activeDestination,
   assertDestinationTokenMatchesActiveDestination,
   assertEd25519EscapeSigner,
+  buildCancelEscapeDestinationInstruction,
   buildCancelPendingInstruction,
   buildExecuteEscapeSolInstruction,
   buildExecuteEscapeTokenInstruction,
@@ -44,6 +45,7 @@ import {
 import {
   runCompromiseResponse,
   type CompromiseResponseReport,
+  type EscapeDestinationDecision,
 } from './response.js';
 import {
   createExitRpc,
@@ -220,6 +222,19 @@ async function cancelPending(
   await sendOrPrint(context, instruction, dryRun);
 }
 
+function parseEscapeDestinationDecision(options: {
+  cancelEscapeDestination?: string;
+  keepEscapeDestination?: string;
+}): EscapeDestinationDecision | undefined {
+  const { cancelEscapeDestination: cancel, keepEscapeDestination: keep } = options;
+  if (cancel && keep) {
+    throw new Error('Pass only one of --cancel-escape-destination and --keep-escape-destination.');
+  }
+  if (cancel) return { action: 'cancel', pendingDestination: address(cancel) };
+  if (keep) return { action: 'keep', pendingDestination: address(keep) };
+  return undefined;
+}
+
 function writeReportAtomic(path: string, report: CompromiseResponseReport): void {
   const temporary = `${path}.tmp`;
   writeFileSync(temporary, `${JSON.stringify(report, null, 2)}\n`, { mode: 0o600 });
@@ -304,15 +319,18 @@ program
 
 program
   .command('respond')
-  .description('Lock first, cancel every pending send/offramp, then sweep configured Escape assets.')
+  .description('Lock first, settle a pending escape destination, cancel every pending send/offramp, then sweep configured Escape assets.')
   .requiredOption('--settings <address>', 'Settings PDA')
   .requiredOption('--escape-signer <path>', 'Ed25519 Escape signer keypair')
   .option('--fee-payer <path>', 'Fee payer keypair; defaults to escape signer')
   .option('--account-indices <csv>', 'Smart account indices to sweep (pending indices are added)', '0')
+  .option('--cancel-escape-destination <address>', 'Cancel this pending escape destination before sweeping')
+  .option('--keep-escape-destination <address>', 'Keep this pending escape destination; sweeps may promote it')
   .option('--report <path>', 'Machine-readable checkpoint report path')
   .option('--resume <path>', 'Resume from a prior machine-readable report')
   .action(async (options) => {
     const globals = program.opts<CliOptions>();
+    const escapeDestinationDecision = parseEscapeDestinationDecision(options);
     const context = await loadEscapeContext(globals, options);
     const reportPath = options.report
       ?? options.resume
@@ -326,6 +344,7 @@ program
       escapeSigner: context.escapeSigner,
       feePayer: context.feePayer,
       accountIndices: parseAccountIndices(options.accountIndices),
+      escapeDestinationDecision,
       resumeReport,
       onReport: (checkpoint) => writeReportAtomic(reportPath, checkpoint),
       submit: (instructions) => sendAndConfirmInstructions({
@@ -349,6 +368,37 @@ program
     if (report.outcome !== 'complete') {
       process.exitCode = 2;
     }
+  });
+
+program
+  .command('cancel-escape-destination')
+  .description('Cancel a pending escape destination with the Escape signer. Under the compromise lock this works even after its delay has elapsed, until a sweep promotes it.')
+  .requiredOption('--settings <address>', 'Settings PDA')
+  .requiredOption('--pending-destination <address>', 'The pending destination expected on chain')
+  .requiredOption('--escape-signer <path>', 'Ed25519 Escape signer keypair')
+  .option('--fee-payer <path>', 'Fee payer keypair; defaults to escape signer')
+  .option('--dry-run', 'Print a base64 transaction instead of submitting')
+  .action(async (options) => {
+    const context = await loadEscapeContext(program.opts<CliOptions>(), options);
+    const { escapeConfig, config, signers } = await fetchSettingsAndEscapeConfig(
+      context.exitRpc,
+      context.settings,
+      context.programId,
+    );
+    assertEd25519EscapeSigner(signers, context.escapeSigner.address);
+    const expected = address(options.pendingDestination);
+    if (config.pendingDestination !== expected) {
+      throw new Error(
+        `Pending escape destination is ${config.pendingDestination ?? 'none'}, not ${expected}.`,
+      );
+    }
+    const instruction = buildCancelEscapeDestinationInstruction({
+      programId: context.programId,
+      settings: context.settings,
+      escapeConfig,
+      escapeSigner: context.escapeSigner.address,
+    });
+    await sendOrPrint(context, instruction, options.dryRun);
   });
 
 program
