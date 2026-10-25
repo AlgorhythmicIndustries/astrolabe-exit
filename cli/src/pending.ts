@@ -15,6 +15,8 @@ export const PENDING_OFFRAMP_ACCOUNT_SIZE = 440;
 
 export const PENDING_TRANSFER_SETTINGS_OFFSET = 120;
 export const PENDING_OFFRAMP_SETTINGS_OFFSET = 120;
+/** `network_fee_reserve_lamports` in both layouts. */
+export const PENDING_NETWORK_FEE_RESERVE_OFFSET = 116;
 
 export enum PendingAssetKind {
   Sol = 0,
@@ -43,6 +45,7 @@ export type PendingTransferAccount = {
   oracleConfidence: bigint;
   oracleLastRefreshSlot: bigint;
   oracleExponent: number;
+  networkFeeReserveLamports: number;
   settings: Address;
   smartAccount: Address;
   mint: Address;
@@ -78,6 +81,7 @@ export type PendingOfframpAccount = {
   oracleConfidence: bigint;
   oracleLastRefreshSlot: bigint;
   oracleExponent: number;
+  networkFeeReserveLamports: number;
   settings: Address;
   smartAccount: Address;
   mint: Address;
@@ -137,6 +141,7 @@ export function decodePendingTransfer(data: Uint8Array | Buffer): PendingTransfe
     oracleConfidence: buf.readBigUInt64LE(96),
     oracleLastRefreshSlot: buf.readBigUInt64LE(104),
     oracleExponent: buf.readInt32LE(112),
+    networkFeeReserveLamports: buf.readUInt32LE(PENDING_NETWORK_FEE_RESERVE_OFFSET),
     settings: readAddress(buf, PENDING_TRANSFER_SETTINGS_OFFSET),
     smartAccount: readAddress(buf, PENDING_TRANSFER_SETTINGS_OFFSET + 32),
     mint: readAddress(buf, PENDING_TRANSFER_SETTINGS_OFFSET + 64),
@@ -185,6 +190,7 @@ export function decodePendingOfframp(data: Uint8Array | Buffer): PendingOfframpA
     oracleConfidence: buf.readBigUInt64LE(96),
     oracleLastRefreshSlot: buf.readBigUInt64LE(104),
     oracleExponent: buf.readInt32LE(112),
+    networkFeeReserveLamports: buf.readUInt32LE(PENDING_NETWORK_FEE_RESERVE_OFFSET),
     settings: readAddress(buf, PENDING_OFFRAMP_SETTINGS_OFFSET),
     smartAccount: readAddress(buf, PENDING_OFFRAMP_SETTINGS_OFFSET + 32),
     mint: readAddress(buf, PENDING_OFFRAMP_SETTINGS_OFFSET + 64),

@@ -590,6 +590,28 @@ describe('pending compromise-lock and cancel instruction parity', () => {
     expect(localAccountMetas(local)).toEqual(generatedAccountMetas(generated.accounts));
     expect(local.accounts?.[8]?.role).toBe(AccountRole.WRITABLE);
   });
+
+  it('appends a zero network-fee claim exactly when the pending holds a reserve', () => {
+    const base = {
+      programId: DEFAULT_PROGRAM_ID,
+      settings,
+      smartAccount,
+      payer,
+      signer,
+      pendingTransfer,
+      rentDestination,
+      sourceToken,
+      escrowToken,
+      mint,
+      tokenProgram: TOKEN_PROGRAM_ID,
+      nonce,
+      assetKind: PendingAssetKind.Token,
+    };
+    expect(buildCancelSendInstruction(base).data).toHaveLength(9);
+    const reserved = buildCancelSendInstruction({ ...base, networkFeeReserveLamports: 30_000 });
+    expect(reserved.data).toHaveLength(13);
+    expect(Buffer.from(reserved.data ?? []).readUInt32LE(9)).toBe(0);
+  });
 });
 
 describe('execute-escape instruction parity with generated Codama builders', () => {
