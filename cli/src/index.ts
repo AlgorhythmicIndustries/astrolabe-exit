@@ -4,6 +4,7 @@ import { Command } from 'commander';
 import {
   address,
   getBase64EncodedWireTransaction,
+  getProgramDerivedAddress,
   type Address,
   type Instruction,
   type KeyPairSigner,
@@ -16,12 +17,17 @@ import { keypairFromFile } from './keypair.js';
 import {
   DEFAULT_PROGRAM_ID,
   PENDING_CANCEL_LABEL,
+  PHOENIX_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
+  WRAPPED_SOL_MINT,
   activeDestination,
+  addressBytes,
+  addressFromBytes,
   assertDestinationTokenMatchesActiveDestination,
   assertEd25519EscapeSigner,
   buildCancelEscapeDestinationInstruction,
   buildCancelPendingInstruction,
+  buildConfigureEscapeDestinationInstruction,
   buildExecuteEscapeSolInstruction,
   buildExecuteEscapeTokenInstruction,
   buildSetCompromiseLockInstruction,
@@ -43,6 +49,7 @@ import {
   type SettingsSigner,
 } from './lib.js';
 import {
+  TOKEN_2022_PROGRAM_ID,
   runCompromiseResponse,
   type CompromiseResponseReport,
   type EscapeDestinationDecision,
@@ -266,6 +273,43 @@ program
       programIdFrom(globals),
     );
     warnInvalidEscapeSigners(signers);
+    const [smartAccount] = await deriveSmartAccount(settings, 0, programIdFrom(globals));
+    const smartInfo = await exitRpc.getAccountInfo(smartAccount);
+    const tokens = [];
+    for (const tokenProgram of [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]) {
+      const accounts = await exitRpc.getTokenAccountsByOwner(smartAccount, { programId: tokenProgram });
+      for (const entry of accounts) {
+        const data = Buffer.from(entry.account.data);
+        if (data.length < 109) continue;
+        const mint = addressFromBytes(data.subarray(0, 32));
+        const amount = data.readBigUInt64LE(64);
+        tokens.push({
+          account: entry.pubkey,
+          mint,
+          amount: amount.toString(),
+          tokenProgram,
+          wrappedSol: mint === WRAPPED_SOL_MINT,
+          canonical: entry.pubkey === await deriveAssociatedTokenAddress(smartAccount, mint, tokenProgram),
+          frozen: data[108] === 2,
+          emptyClassic: tokenProgram === TOKEN_PROGRAM_ID && data.length === 165 && amount === 0n,
+        });
+      }
+    }
+    const [phoenixTrader] = await getProgramDerivedAddress({
+      programAddress: PHOENIX_PROGRAM_ID,
+      seeds: [
+        new Uint8Array(Buffer.from('trader')),
+        addressBytes(smartAccount),
+        new Uint8Array([0, 0]),
+      ],
+    });
+    const phoenix = await exitRpc.getAccountInfo(phoenixTrader);
+    let active: Address | null = null;
+    try {
+      active = activeDestination(config);
+    } catch {
+      active = null;
+    }
     console.log(JSON.stringify({
       settings,
       escapeConfig,
@@ -274,7 +318,15 @@ program
       destination: config.destination ?? null,
       pendingDestination: config.pendingDestination ?? null,
       pendingActivationTs: config.pendingActivationTs.toString(),
+      activeDestination: active,
       signers,
+      smartAccount,
+      lamports: smartInfo ? String(smartInfo.lamports) : null,
+      tokens,
+      phoenixTrader: phoenix ? phoenixTrader : null,
+      stranded: phoenix
+        ? 'Phoenix collateral stays in the trader account. This CLI sweeps the wallet, not an open perps position.'
+        : null,
     }, null, 2));
   });
 
@@ -497,8 +549,54 @@ program
       accountBump: target.accountBump,
       amount: parseAmount(options.amount),
       emergencyExitState: target.emergencyExitState,
+      reclaimRent: true,
     });
     await sendOrPrint(context, instruction, options.dryRun);
+  });
+
+program
+  .command('configure-destination')
+  .description('Stage an escape destination with an Ed25519 Admin signer. It activates after the on-chain delay (72h in production, 1s on the testing build).')
+  .requiredOption('--settings <address>', 'Settings PDA')
+  .requiredOption('--destination <address>', 'Self-custody wallet allowed to receive swept assets')
+  .requiredOption('--admin-signer <path>', 'Ed25519 Admin keypair')
+  .option('--fee-payer <path>', 'Fee payer keypair; defaults to the admin signer')
+  .option('--dry-run', 'Print a base64 transaction instead of submitting')
+  .action(async (options) => {
+    const context = await loadEscapeContext(program.opts<CliOptions>(), {
+      settings: options.settings,
+      escapeSigner: options.adminSigner,
+      feePayer: options.feePayer,
+    });
+    const settingsAccount = await context.exitRpc.getAccountInfo(context.settings);
+    if (!settingsAccount) throw new Error(`Settings account not found: ${context.settings}`);
+    const header = parseSettingsHeader(Buffer.from(settingsAccount.data));
+    if (header.compromiseLocked) {
+      throw new Error('The account is compromise-locked; destination changes are refused until it is unlocked.');
+    }
+    const escapeConfig = await deriveEscapeConfig(context.settings, context.programId);
+    const instruction = buildConfigureEscapeDestinationInstruction({
+      programId: context.programId,
+      settings: context.settings,
+      escapeConfig,
+      admin: context.escapeSigner.address,
+      feePayer: context.feePayer.address,
+      destination: address(options.destination),
+      emergencyExitState: header.eeConfigured
+        ? await deriveEmergencyExitState(context.settings, context.programId)
+        : undefined,
+    });
+    await sendOrPrint(context, instruction, options.dryRun);
+    if (options.dryRun) return;
+    const stored = await context.exitRpc.getAccountInfo(escapeConfig);
+    if (!stored) throw new Error(`Escape config was not created: ${escapeConfig}`);
+    const config = parseEscapeConfig(Buffer.from(stored.data));
+    console.log(JSON.stringify({
+      escapeConfig,
+      destination: config.destination ?? null,
+      pendingDestination: config.pendingDestination ?? null,
+      pendingActivationTs: config.pendingActivationTs.toString(),
+    }, null, 2));
   });
 
 program.parseAsync().catch((err: unknown) => {

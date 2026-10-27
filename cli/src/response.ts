@@ -74,6 +74,7 @@ export type TokenSweepSnapshot = {
   rawAmount: string;
   extensionBearing: boolean;
   frozen: boolean;
+  rentOnly: boolean;
 };
 
 export type SolSweepSnapshot = {
@@ -238,23 +239,51 @@ async function enumerateTokenSweeps(params: {
       try {
         const data = Buffer.from(account.data);
         const amount = readTokenAmount(data);
-        if (amount === 0n) continue;
         const mint = addressFromBytes(data.subarray(0, 32));
-        const canonicalSource = await deriveAssociatedTokenAddress(params.smartAccount, mint, tokenProgram);
-        if (canonicalSource !== pubkey) {
+        const frozen = data[108] === 2;
+        const classic = tokenProgram === TOKEN_PROGRAM_ID && data.length === 165;
+        if (frozen) {
           skipped.push({
             id: `${params.attempt}:sweep-token:${pubkey}`,
             attempt: params.attempt,
             phase: 'sweep-token',
             target: pubkey,
             status: 'skipped',
-            error: 'Non-canonical source token account cannot be swept by ExecuteEscapeToken.',
-            detail: {
-              accountIndex: params.accountIndex,
-              expectedSource: canonicalSource,
-              rawAmount: amount.toString(),
-            },
+            error: 'Frozen token account cannot be swept or closed.',
+            detail: { accountIndex: params.accountIndex, rawAmount: amount.toString(), mint },
             recordedAt: params.recordedAt,
+          });
+          continue;
+        }
+        if (amount === 0n && !classic) {
+          skipped.push({
+            id: `${params.attempt}:sweep-token:${pubkey}`,
+            attempt: params.attempt,
+            phase: 'sweep-token',
+            target: pubkey,
+            status: 'skipped',
+            error: 'Empty Token-2022 account left open: the escape path closes classic SPL Token accounts only.',
+            detail: { accountIndex: params.accountIndex, mint },
+            recordedAt: params.recordedAt,
+          });
+          continue;
+        }
+        if (amount === 0n && classic) {
+          sweeps.push({
+            accountIndex: params.accountIndex,
+            smartAccount: params.smartAccount,
+            sourceToken: pubkey,
+            destinationToken: pubkey,
+            mint,
+            tokenProgram,
+            rawAmount: '0',
+            extensionBearing: false,
+            frozen: false,
+            rentOnly: true,
+            source: pubkey,
+            destination: pubkey,
+            mintKey: mint,
+            tokenProgramKey: tokenProgram,
           });
           continue;
         }
@@ -268,7 +297,8 @@ async function enumerateTokenSweeps(params: {
           tokenProgram,
           rawAmount: amount.toString(),
           extensionBearing: data.length > 165,
-          frozen: data[108] === 2,
+          frozen: false,
+          rentOnly: false,
           source: pubkey,
           destination,
           mintKey: mint,
@@ -675,7 +705,7 @@ type SweepTarget = {
   accountBump: number;
 };
 
-/** Sweep every non-empty canonical ATA of one smart account (`amount: 0n` = all). */
+/** Sweep every token account the smart account owns, then close empty classic accounts. */
 async function sweepTokens(context: ResponseContext, sweep: SweepTarget): Promise<void> {
   const { params, report, record, attempt, clock, persist } = context;
   const { smartAccount, accountIndex } = sweep;
@@ -717,44 +747,58 @@ async function sweepTokens(context: ResponseContext, sweep: SweepTarget): Promis
       });
       continue;
     }
-    if (!latest || readTokenAmount(Buffer.from(latest.data)) === 0n) {
+    if (!latest) {
+      await record('sweep-token', token.source, 'already-complete', {
+        detail: { accountIndex, reason: 'source-closed-before-submit' },
+      });
+      continue;
+    }
+    const latestAmount = readTokenAmount(Buffer.from(latest.data));
+    if (latestAmount === 0n && !token.rentOnly) {
       await record('sweep-token', token.source, 'already-complete', {
         detail: { accountIndex, reason: 'source-empty-before-submit' },
       });
       continue;
     }
     try {
-      const signature = await params.submit([
-        createAtaIdempotent({
-          payer: params.feePayer.address,
-          ata: token.destination,
-          owner: sweep.destination,
-          mint: token.mintKey,
-          tokenProgram: token.tokenProgramKey,
-        }),
-        buildExecuteEscapeTokenInstruction({
-          programId: params.programId,
-          settings: params.settings,
-          escapeConfig: sweep.escapeConfig,
-          smartAccount,
-          escapeSigner: params.escapeSigner.address,
-          sourceToken: token.source,
-          destinationToken: token.destination,
-          mint: token.mintKey,
-          tokenProgram: token.tokenProgramKey,
-          accountIndex,
-          accountBump: sweep.accountBump,
-          amount: 0n,
-          emergencyExitState: sweep.emergencyExitState,
-        }),
-      ], { phase: 'sweep-token', target: token.source });
+      const instruction = buildExecuteEscapeTokenInstruction({
+        programId: params.programId,
+        settings: params.settings,
+        escapeConfig: sweep.escapeConfig,
+        smartAccount,
+        escapeSigner: params.escapeSigner.address,
+        sourceToken: token.source,
+        destinationToken: token.rentOnly ? SYSTEM_PROGRAM_ADDRESS : token.destination,
+        mint: token.rentOnly ? SYSTEM_PROGRAM_ADDRESS : token.mintKey,
+        tokenProgram: token.tokenProgramKey,
+        accountIndex,
+        accountBump: sweep.accountBump,
+        amount: 0n,
+        emergencyExitState: sweep.emergencyExitState,
+        reclaimRent: true,
+      });
+      const signature = await params.submit(
+        token.rentOnly
+          ? [instruction]
+          : [
+              createAtaIdempotent({
+                payer: params.feePayer.address,
+                ata: token.destination,
+                owner: sweep.destination,
+                mint: token.mintKey,
+                tokenProgram: token.tokenProgramKey,
+              }),
+              instruction,
+            ],
+        { phase: 'sweep-token', target: token.source },
+      );
       await record('sweep-token', token.source, 'succeeded', { signature });
     } catch (error) {
       let empty = false;
       try {
         const latestAfter = await params.connection.getAccountInfo(token.source);
         empty = latestAfter === null
-          || readTokenAmount(Buffer.from(latestAfter.data)) === 0n;
+          || (!token.rentOnly && readTokenAmount(Buffer.from(latestAfter.data)) === 0n);
       } catch {
         // Preserve the original sweep failure; a rerun will re-read the source.
       }

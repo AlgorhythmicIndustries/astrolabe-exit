@@ -22,6 +22,7 @@ import {
   deriveEscapeConfigPda as deriveSdkEscapeConfigPda,
   deriveSmartAccountPda as deriveSdkSmartAccountPda,
   getCancelEscapeDestinationInstruction,
+  getConfigureEscapeDestinationInstruction,
   getCancelOfframpInstruction,
   getCancelSendInstruction,
   getExecuteEscapeSolInstruction,
@@ -58,6 +59,7 @@ import {
   buildCancelEscapeDestinationInstruction,
   buildCancelOfframpInstruction,
   buildCancelSendInstruction,
+  buildConfigureEscapeDestinationInstruction,
   buildExecuteEscapeSolInstruction,
   buildExecuteEscapeTokenInstruction,
   buildSetCompromiseLockInstruction,
@@ -698,5 +700,55 @@ describe('execute-escape instruction parity with generated Codama builders', () 
     expect(Buffer.from(local.data ?? [])).toEqual(Buffer.from(generated.data));
     expect(Buffer.from(local.data ?? []).toString('hex')).toBe('1a07f90807060504030201');
     expect(localAccountMetas(local)).toEqual(generatedAccountMetas(generated.accounts));
+  });
+});
+
+describe('configure escape destination parity', () => {
+  const settings = testAddress(40);
+  const escapeConfig = testAddress(41);
+  const admin = testAddress(42);
+  const feePayer = testAddress(43);
+  const destination = testAddress(44);
+  const eeState = testAddress(45);
+  const noopSigner = (address: Address) => ({
+    address,
+    signTransactions: async <T>(transactions: readonly T[]) => transactions,
+  });
+  const generated = (emergencyExitState?: Address) => getConfigureEscapeDestinationInstruction({
+    settings: settings as never,
+    escapeConfig: escapeConfig as never,
+    admin: noopSigner(admin) as never,
+    feePayer: noopSigner(feePayer) as never,
+    emergencyExitState: emergencyExitState as never,
+    destination: addressBytes(destination),
+  }, { programAddress: DEFAULT_PROGRAM_ID as never });
+
+  it('matches the SDK without an EE slot', () => {
+    const local = buildConfigureEscapeDestinationInstruction({
+      programId: DEFAULT_PROGRAM_ID,
+      settings,
+      escapeConfig,
+      admin,
+      feePayer,
+      destination,
+    });
+    const sdk = generated();
+    expect(Buffer.from(local.data ?? [])).toEqual(Buffer.from(sdk.data));
+    expect(localAccountMetas(local)).toEqual(generatedAccountMetas(sdk.accounts));
+  });
+
+  it('matches the SDK with the EE state at account 6', () => {
+    const local = buildConfigureEscapeDestinationInstruction({
+      programId: DEFAULT_PROGRAM_ID,
+      settings,
+      escapeConfig,
+      admin,
+      feePayer,
+      destination,
+      emergencyExitState: eeState,
+    });
+    const sdk = generated(eeState);
+    expect(localAccountMetas(local)[6]).toEqual({ address: eeState, role: AccountRole.READONLY });
+    expect(localAccountMetas(local)).toEqual(generatedAccountMetas(sdk.accounts));
   });
 });

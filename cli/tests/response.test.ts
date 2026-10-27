@@ -236,6 +236,7 @@ async function createHarness(params: {
   const mint = key(52);
   const sourceToken = await deriveAssociatedTokenAddress(smart, mint, TOKEN_PROGRAM_ID);
   const sourceData = tokenData(mint, smart, params.withToken === false ? 0n : 300n);
+  let sourceClosed = false;
   let smartLamports = 2_000;
   const phases: ResponsePhase[] = [];
   const filters: unknown[] = [];
@@ -254,13 +255,15 @@ async function createHarness(params: {
       if (accountAddress === settings) return account(settingsBuffer);
       if (accountAddress === escapeConfig) return account(escapeConfigBuffer);
       if (accountAddress === smart) return account(Buffer.alloc(0), DEFAULT_PROGRAM_ID, smartLamports);
-      if (accountAddress === sourceToken) return account(sourceData, TOKEN_PROGRAM_ID);
+      if (accountAddress === sourceToken) {
+        return sourceClosed ? null : account(sourceData, TOKEN_PROGRAM_ID);
+      }
       if (sends.has(accountAddress)) return account(sends.get(accountAddress)!);
       if (offramps.has(accountAddress)) return account(offramps.get(accountAddress)!);
       return null;
     },
     getTokenAccountsByOwner: async (_owner, filter) => (
-      filter.programId === TOKEN_PROGRAM_ID
+      filter.programId === TOKEN_PROGRAM_ID && !sourceClosed
         ? [{ pubkey: sourceToken, account: account(sourceData, TOKEN_PROGRAM_ID) }]
         : []
     ),
@@ -278,7 +281,7 @@ async function createHarness(params: {
     }
     if (context.phase === 'cancel-send') sends.delete(context.target);
     if (context.phase === 'cancel-offramp') offramps.delete(context.target);
-    if (context.phase === 'sweep-token') sourceData.writeBigUInt64LE(0n, 64);
+    if (context.phase === 'sweep-token') sourceClosed = true;
     if (context.phase === 'sweep-sol') smartLamports = 1_000;
     return `sig-${context.phase}-${phases.length}`;
   };
@@ -539,5 +542,68 @@ describe('lock-first compromise response', () => {
         expect.objectContaining({ phase: 'sweep-sol', status: 'already-complete' }),
       ]),
     );
+  });
+});
+
+describe('token sweep rent reclaim', () => {
+  it('sweeps a funded classic account with a writable smart account so the source closes', async () => {
+    const harness = await createHarness({ sendCount: 0, offrampCount: 0 });
+    const sweeps: Instruction[][] = [];
+    await harness.run({
+      submit: async (instructions, context) => {
+        if (context.phase === 'sweep-token') sweeps.push(instructions);
+        return harness.defaultSubmit(instructions, context);
+      },
+    });
+    expect(sweeps).toHaveLength(1);
+    const escape = sweeps[0].at(-1)!;
+    expect(sweeps[0]).toHaveLength(2);
+    expect(escape.accounts?.[2]?.role).toBe(AccountRole.WRITABLE);
+  });
+
+  it('closes an empty classic account with a rent-only instruction', async () => {
+    const harness = await createHarness({ sendCount: 0, offrampCount: 0, withToken: false });
+    const sweeps: Instruction[][] = [];
+    const report = await harness.run({
+      submit: async (instructions, context) => {
+        if (context.phase === 'sweep-token') sweeps.push(instructions);
+        return harness.defaultSubmit(instructions, context);
+      },
+    });
+    expect(sweeps).toHaveLength(1);
+    expect(sweeps[0]).toHaveLength(1);
+    const accounts = sweeps[0][0].accounts!;
+    expect(accounts[2].role).toBe(AccountRole.WRITABLE);
+    expect(accounts[5].address).toBe(SYSTEM_PROGRAM_ADDRESS);
+    expect(accounts[6].address).toBe(SYSTEM_PROGRAM_ADDRESS);
+    expect(report.sweeps.tokens).toEqual([
+      expect.objectContaining({ rawAmount: '0', rentOnly: true }),
+    ]);
+    expect(report.operations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ phase: 'sweep-token', status: 'succeeded' }),
+    ]));
+  });
+
+  it('records a failed rent-only close as failed, not already complete', async () => {
+    const harness = await createHarness({ sendCount: 0, offrampCount: 0, withToken: false });
+    const report = await harness.run({
+      submit: async (instructions, context) => {
+        if (context.phase === 'sweep-token') throw new Error('close refused');
+        return harness.defaultSubmit(instructions, context);
+      },
+    });
+    expect(report.operations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ phase: 'sweep-token', status: 'failed' }),
+    ]));
+  });
+
+  it('skips a frozen account without submitting', async () => {
+    const harness = await createHarness({ sendCount: 0, offrampCount: 0 });
+    harness.sourceData[108] = 2;
+    const report = await harness.run();
+    expect(harness.phases).not.toContain('sweep-token');
+    expect(report.operations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ phase: 'sweep-token', status: 'skipped' }),
+    ]));
   });
 });

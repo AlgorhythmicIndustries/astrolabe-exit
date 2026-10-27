@@ -60,6 +60,10 @@ export const ESCAPE_DESTINATION_OFFSET = 40;
 export const ESCAPE_PENDING_DESTINATION_OFFSET = 72;
 export const ESCAPE_PENDING_ACTIVATION_TS_OFFSET = 104;
 export const PERMISSION_ESCAPE = 1 << 2;
+export const DISCRIMINATOR_CONFIGURE_ESCAPE_DESTINATION = 24;
+export const RENT_SYSVAR_ADDRESS = address('SysvarRent111111111111111111111111111111111');
+export const WRAPPED_SOL_MINT = address('So11111111111111111111111111111111111111112');
+export const PHOENIX_PROGRAM_ID = address('EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih');
 export const DISCRIMINATOR_EXECUTE_ESCAPE_TOKEN = 26;
 export const DISCRIMINATOR_EXECUTE_ESCAPE_SOL = 27;
 export const TOKEN_ACCOUNT_OWNER_OFFSET = 32;
@@ -809,6 +813,41 @@ export async function deriveEmergencyExitState(
   return pda;
 }
 
+/**
+ * ConfigureEscapeDestination signed by an Ed25519 Admin. When EE is
+ * configured the program requires the EE state at account 6 and refuses the
+ * change while an exit is Pending or Active.
+ */
+export function buildConfigureEscapeDestinationInstruction(params: {
+  programId: Address;
+  settings: Address;
+  escapeConfig: Address;
+  admin: Address;
+  feePayer: Address;
+  destination: Address;
+  emergencyExitState?: Address;
+}): Instruction {
+  const accounts = [
+    meta(params.settings, AccountRole.WRITABLE),
+    meta(params.escapeConfig, AccountRole.WRITABLE),
+    meta(params.admin, AccountRole.READONLY_SIGNER),
+    meta(params.feePayer, AccountRole.WRITABLE_SIGNER),
+    meta(SYSTEM_PROGRAM_ADDRESS, AccountRole.READONLY),
+    meta(RENT_SYSVAR_ADDRESS, AccountRole.READONLY),
+  ];
+  if (params.emergencyExitState) {
+    accounts.push(meta(params.emergencyExitState, AccountRole.READONLY));
+  }
+  return ix(
+    params.programId,
+    accounts,
+    Buffer.concat([
+      Buffer.from([DISCRIMINATOR_CONFIGURE_ESCAPE_DESTINATION]),
+      Buffer.from(addressBytes(params.destination)),
+    ]),
+  );
+}
+
 export function buildExecuteEscapeSolInstruction(params: {
   programId: Address;
   settings: Address;
@@ -853,13 +892,15 @@ export function buildExecuteEscapeTokenInstruction(params: {
   accountBump: number;
   amount: bigint;
   emergencyExitState?: Address;
+  /** Mark the smart account writable so a full classic sweep can close the source and return its rent. */
+  reclaimRent?: boolean;
 }): Instruction {
   return ix(
     params.programId,
     [
       meta(params.settings, AccountRole.READONLY),
       meta(params.escapeConfig, AccountRole.WRITABLE),
-      meta(params.smartAccount, AccountRole.READONLY),
+      meta(params.smartAccount, params.reclaimRent ? AccountRole.WRITABLE : AccountRole.READONLY),
       meta(params.escapeSigner, AccountRole.READONLY_SIGNER),
       meta(params.sourceToken, AccountRole.WRITABLE),
       meta(params.destinationToken, AccountRole.WRITABLE),

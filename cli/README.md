@@ -21,7 +21,7 @@ npm start -- show \
   --settings <SETTINGS_PDA>
 ```
 
-The output includes the active destination, pending destination, pending activation timestamp, and registered signers. An escape signer must be an Ed25519 signer with the `Escape` permission bit set.
+The output includes the active destination, pending destination, pending activation timestamp, registered signers, the smart account's SOL and token accounts, and a Phoenix trader account when one exists. Liquid token accounts are swept even when they are not the canonical ATA. A Phoenix trader or a Kamino obligation is reported and left in place: those positions are not token balances, and this CLI does not impersonate the emergency-exit oracle.
 
 ## Lock-First Compromise Response
 
@@ -130,6 +130,21 @@ npm start -- escape-token \
 
 For Token-2022, pass `--token-program TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb`.
 
+A full sweep of a classic SPL Token account also closes the source account, so its rent stays in the smart account and leaves with the SOL sweep. Wrapped SOL is delivered as WSOL. `respond` closes already-empty classic accounts the same way. Token-2022 sources stay open after the sweep, and frozen accounts are reported and skipped.
+
+## Configure Destination
+
+```bash
+npm start -- configure-destination \
+  --rpc https://api.mainnet-beta.solana.com \
+  --settings <SETTINGS_PDA> \
+  --destination <SELF_CUSTODY_WALLET> \
+  --admin-signer ./admin.json \
+  --fee-payer ./fee-payer.json
+```
+
+`--admin-signer` must be an Ed25519 signer with the `Admin` permission. The destination is staged and becomes active after the on-chain delay (72 hours in production). The command refuses while the compromise lock is set, because the program rejects destination setup under the lock.
+
 ## Dry Run
 
 Add `--dry-run` to print a base64 transaction instead of submitting. This is useful for review or third-party fee-payer flows.
@@ -142,3 +157,4 @@ Add `--dry-run` to print a base64 transaction instead of submitting. This is use
 - A stolen escape signer can trigger an exit to the user's pre-registered destination, but cannot redirect funds to the attacker unless the destination wallet is also compromised.
 - Destination setup and changes must be authorized through the normal admin path and activate only after the on-chain delay. The Escape signer can cancel a pending change but never stage one.
 - Only **Ed25519** signers may be registered with the `Escape` permission; passkeys cannot hold `Escape` (enforced on-chain and in this CLI).
+
