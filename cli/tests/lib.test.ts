@@ -593,7 +593,7 @@ describe('pending compromise-lock and cancel instruction parity', () => {
     expect(local.accounts?.[8]?.role).toBe(AccountRole.WRITABLE);
   });
 
-  it('appends a zero network-fee claim exactly when the pending holds a reserve', () => {
+  it('encodes a bare nonce cancel whatever reserve the pending holds', () => {
     const base = {
       programId: DEFAULT_PROGRAM_ID,
       settings,
@@ -609,10 +609,9 @@ describe('pending compromise-lock and cancel instruction parity', () => {
       nonce,
       assetKind: PendingAssetKind.Token,
     };
-    expect(buildCancelSendInstruction(base).data).toHaveLength(9);
-    const reserved = buildCancelSendInstruction({ ...base, networkFeeReserveLamports: 30_000 });
-    expect(reserved.data).toHaveLength(13);
-    expect(Buffer.from(reserved.data ?? []).readUInt32LE(9)).toBe(0);
+    const data = Buffer.from(buildCancelSendInstruction(base).data ?? []);
+    expect(data).toHaveLength(9);
+    expect(data.readBigUInt64LE(1)).toBe(nonce);
   });
 });
 

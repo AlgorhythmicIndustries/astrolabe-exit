@@ -488,15 +488,9 @@ export function buildCancelEscapeDestinationInstruction(params: {
   );
 }
 
-/**
- * `[disc][nonce u64]`, plus a zero network-fee claim when the pending holds a
- * reserve: the program sizes the action by the reserve, and a cancel under
- * the compromise lock refunds all of it.
- */
-function cancelData(discriminator: number, nonce: bigint, networkFeeReserveLamports = 0): Buffer {
-  const parts = [Buffer.from([discriminator]), writeU64Le(nonce)];
-  if (networkFeeReserveLamports > 0) parts.push(Buffer.alloc(4));
-  return Buffer.concat(parts);
+/** `[disc][nonce u64]`. A cancel refunds the whole network-fee reserve. */
+function cancelData(discriminator: number, nonce: bigint): Buffer {
+  return Buffer.concat([Buffer.from([discriminator]), writeU64Le(nonce)]);
 }
 
 export function buildCancelSendInstruction(params: {
@@ -513,7 +507,6 @@ export function buildCancelSendInstruction(params: {
   tokenProgram: Address;
   nonce: bigint;
   assetKind: PendingAssetKind;
-  networkFeeReserveLamports?: number;
 }): Instruction {
   const mintKey = params.assetKind === PendingAssetKind.Token
     ? meta(params.mint, AccountRole.WRITABLE)
@@ -536,7 +529,7 @@ export function buildCancelSendInstruction(params: {
       ),
       meta(SYSTEM_PROGRAM_ADDRESS, AccountRole.READONLY),
     ],
-    cancelData(DISCRIMINATOR_CANCEL_SEND, params.nonce, params.networkFeeReserveLamports),
+    cancelData(DISCRIMINATOR_CANCEL_SEND, params.nonce),
   );
 }
 
@@ -554,7 +547,6 @@ export function buildCancelOfframpInstruction(params: {
   tokenProgram: Address;
   nonce: bigint;
   assetKind: PendingAssetKind;
-  networkFeeReserveLamports?: number;
 }): Instruction {
   const mintKey = params.assetKind === PendingAssetKind.Token
     ? meta(params.mint, AccountRole.WRITABLE)
@@ -577,7 +569,7 @@ export function buildCancelOfframpInstruction(params: {
       ),
       meta(SYSTEM_PROGRAM_ADDRESS, AccountRole.READONLY),
     ],
-    cancelData(DISCRIMINATOR_CANCEL_OFFRAMP, params.nonce, params.networkFeeReserveLamports),
+    cancelData(DISCRIMINATOR_CANCEL_OFFRAMP, params.nonce),
   );
 }
 
@@ -611,7 +603,6 @@ export function buildCancelPendingInstruction(params: {
     | 'escrowTokenAccount'
     | 'mint'
     | 'tokenProgram'
-    | 'networkFeeReserveLamports'
   >;
 }): Instruction {
   const { kind, pending, account, ...shared } = params;
@@ -626,7 +617,6 @@ export function buildCancelPendingInstruction(params: {
     tokenProgram: tokenSlot(account.tokenProgram),
     nonce: account.nonce,
     assetKind: account.assetKind,
-    networkFeeReserveLamports: account.networkFeeReserveLamports,
   };
   return kind === 'send'
     ? buildCancelSendInstruction({ ...common, pendingTransfer: pending })
