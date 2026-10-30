@@ -19,11 +19,12 @@
   "license": "ISC",
   "type": "module",
   "dependencies": {
-    "@solana/kit": "^6.10.0",
+    "@solana/kit": "8.5.0",
     "commander": "^15.0.0"
   },
   "devDependencies": {
     "@astrolabe/program-v2-sdk": "file:../astrolabe-program-v2/sdk",
+    "@solana/program-client-core": "8.5.0",
     "@types/node": "^25.9.1",
     "tsx": "^4.22.3",
     "typescript": "^6.0.3",

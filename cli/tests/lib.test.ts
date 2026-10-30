@@ -461,8 +461,12 @@ function localAccountMetas(instruction: Instruction): OracleAccountMeta[] {
 }
 
 function generatedAccountMetas(accounts: readonly unknown[]): OracleAccountMeta[] {
+  // Codama fills omitted optional accounts with the instruction program id.
+  // That id is the SDK default on mainnet and DEFAULT_PROGRAM_ID in these tests.
   return (accounts as OracleAccountMeta[])
-    .filter((account) => account.address !== ASTROLABE_PROGRAM_PROGRAM_ADDRESS)
+    .filter((account) =>
+      account.address !== ASTROLABE_PROGRAM_PROGRAM_ADDRESS
+      && account.address !== DEFAULT_PROGRAM_ID)
     .map(({ address, role }) => ({ address, role }));
 }
 
