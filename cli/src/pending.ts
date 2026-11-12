@@ -31,6 +31,8 @@ export type PendingTransferAccount = {
   assetKind: PendingAssetKind;
   accountIndex: number;
   oracleValid: boolean;
+  /** Initiate counted the platform fee against the monthly cap (byte 7). */
+  feeUsageReserved?: boolean;
   nonce: bigint;
   recipientGrossAmount: bigint;
   expectedRecipientNetAtInitiation: bigint;
@@ -67,6 +69,8 @@ export type PendingOfframpAccount = {
   assetKind: PendingAssetKind;
   accountIndex: number;
   oracleValid: boolean;
+  /** Initiate counted the platform fee against the monthly cap (byte 7). */
+  feeUsageReserved?: boolean;
   nonce: bigint;
   amount: bigint;
   expectedRecipientNetAtInitiation: bigint;
@@ -127,6 +131,7 @@ export function decodePendingTransfer(data: Uint8Array | Buffer): PendingTransfe
     assetKind,
     accountIndex: buf[5] ?? 0,
     oracleValid: buf[6] === 1,
+    feeUsageReserved: buf[7] === 1,
     nonce: buf.readBigUInt64LE(8),
     recipientGrossAmount: buf.readBigUInt64LE(16),
     expectedRecipientNetAtInitiation: buf.readBigUInt64LE(24),
@@ -176,6 +181,7 @@ export function decodePendingOfframp(data: Uint8Array | Buffer): PendingOfframpA
     assetKind,
     accountIndex: buf[5] ?? 0,
     oracleValid: buf[6] === 1,
+    feeUsageReserved: buf[7] === 1,
     nonce: buf.readBigUInt64LE(8),
     amount: buf.readBigUInt64LE(16),
     expectedRecipientNetAtInitiation: buf.readBigUInt64LE(24),

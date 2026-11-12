@@ -27,6 +27,7 @@ import {
   assertEd25519EscapeSigner,
   buildCancelEscapeDestinationInstruction,
   buildCancelPendingInstruction,
+  deriveSwapFeeUsage,
   buildConfigureEscapeDestinationInstruction,
   buildExecuteEscapeSolInstruction,
   buildExecuteEscapeTokenInstruction,
@@ -225,6 +226,7 @@ async function cancelPending(
     signer: context.escapeSigner.address,
     pending,
     account,
+    swapFeeUsage: await deriveSwapFeeUsage(context.settings, context.programId),
   });
   await sendOrPrint(context, instruction, dryRun);
 }
