@@ -16,7 +16,6 @@ import {
   assertEd25519EscapeSigner,
   buildCancelEscapeDestinationInstruction,
   buildCancelPendingInstruction,
-  deriveSwapFeeUsage,
   buildExecuteEscapeSolInstruction,
   buildExecuteEscapeTokenInstruction,
   buildSetCompromiseLockInstruction,
@@ -624,7 +623,6 @@ async function cancelPending(
         signer: params.escapeSigner.address,
         pending: target,
         account,
-        swapFeeUsage: await deriveSwapFeeUsage(params.settings, params.programId),
       }),
     ], { phase, target });
     await record(phase, target, 'succeeded', { signature });

@@ -74,7 +74,6 @@ const SEED_SMART_ACCOUNT = Buffer.from('smart_account');
 const SEED_EMERGENCY_EXIT = Buffer.from('emergency_exit');
 const SEED_PENDING_TRANSFER = Buffer.from('pending_transfer');
 const SEED_PENDING_OFFRAMP = Buffer.from('pending_offramp');
-const SEED_SWAP_FEE_USAGE = Buffer.from('swap_fee_usage');
 
 const addressEncoder = getAddressEncoder();
 const addressDecoder = getAddressDecoder();
@@ -278,15 +277,6 @@ async function derivePendingOfframpWithBump(
     addressBytes(settings),
     writeU64Le(nonce),
   ]);
-}
-
-/**
- * Settings' `SwapFeeUsage` PDA (monthly platform-fee cap). Passing it to a
- * cancel hands the fee that initiate reserved back to the cap; the program
- * accepts a cancel without it, which only leaves that allowance used.
- */
-export async function deriveSwapFeeUsage(settings: Address, programId: Address): Promise<Address> {
-  return (await derivePda(programId, [SEED_PREFIX, SEED_SWAP_FEE_USAGE, addressBytes(settings)]))[0];
 }
 
 export async function enumeratePendingActivity(
@@ -517,8 +507,6 @@ export function buildCancelSendInstruction(params: {
   tokenProgram: Address;
   nonce: bigint;
   assetKind: PendingAssetKind;
-  /** Trailing `SwapFeeUsage` PDA; returns a reserved fee to the monthly cap. */
-  swapFeeUsage?: Address;
 }): Instruction {
   const mintKey = params.assetKind === PendingAssetKind.Token
     ? meta(params.mint, AccountRole.WRITABLE)
@@ -540,7 +528,6 @@ export function buildCancelSendInstruction(params: {
         AccountRole.READONLY,
       ),
       meta(SYSTEM_PROGRAM_ADDRESS, AccountRole.READONLY),
-      ...(params.swapFeeUsage ? [meta(params.swapFeeUsage, AccountRole.WRITABLE)] : []),
     ],
     cancelData(DISCRIMINATOR_CANCEL_SEND, params.nonce),
   );
@@ -560,8 +547,6 @@ export function buildCancelOfframpInstruction(params: {
   tokenProgram: Address;
   nonce: bigint;
   assetKind: PendingAssetKind;
-  /** Trailing `SwapFeeUsage` PDA; returns a reserved fee to the monthly cap. */
-  swapFeeUsage?: Address;
 }): Instruction {
   const mintKey = params.assetKind === PendingAssetKind.Token
     ? meta(params.mint, AccountRole.WRITABLE)
@@ -583,7 +568,6 @@ export function buildCancelOfframpInstruction(params: {
         AccountRole.READONLY,
       ),
       meta(SYSTEM_PROGRAM_ADDRESS, AccountRole.READONLY),
-      ...(params.swapFeeUsage ? [meta(params.swapFeeUsage, AccountRole.WRITABLE)] : []),
     ],
     cancelData(DISCRIMINATOR_CANCEL_OFFRAMP, params.nonce),
   );
@@ -620,8 +604,6 @@ export function buildCancelPendingInstruction(params: {
     | 'mint'
     | 'tokenProgram'
   >;
-  /** From {@link deriveSwapFeeUsage}; omit only for a legacy account list. */
-  swapFeeUsage?: Address;
 }): Instruction {
   const { kind, pending, account, ...shared } = params;
   const isSol = account.assetKind === PendingAssetKind.Sol;

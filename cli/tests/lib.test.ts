@@ -480,7 +480,6 @@ describe('pending compromise-lock and cancel instruction parity', () => {
   const sourceToken = testAddress(26);
   const escrowToken = testAddress(27);
   const mint = testAddress(28);
-  const swapFeeUsage = testAddress(30);
   const nonce = 99n;
   const payerNoop = {
     address: payer,
@@ -545,7 +544,6 @@ describe('pending compromise-lock and cancel instruction parity', () => {
       tokenProgram: TOKEN_PROGRAM_ID,
       nonce,
       assetKind: PendingAssetKind.Token,
-      swapFeeUsage,
     });
     const generated = getCancelSendInstruction({
       payer: payerNoop as never,
@@ -557,7 +555,6 @@ describe('pending compromise-lock and cancel instruction parity', () => {
       sourceToken: sourceToken as never,
       escrowToken: escrowToken as never,
       mint: mint as never,
-      swapFeeUsage: swapFeeUsage as never,
       nonce,
     }, { programAddress: DEFAULT_PROGRAM_ID as never });
     expect(local.programAddress).toBe(generated.programAddress);
@@ -581,7 +578,6 @@ describe('pending compromise-lock and cancel instruction parity', () => {
       tokenProgram: TOKEN_PROGRAM_ID,
       nonce,
       assetKind: PendingAssetKind.Token,
-      swapFeeUsage,
     });
     const generated = getCancelOfframpInstruction({
       payer: payerNoop as never,
@@ -593,7 +589,6 @@ describe('pending compromise-lock and cancel instruction parity', () => {
       sourceToken: sourceToken as never,
       escrowToken: escrowToken as never,
       mint: mint as never,
-      swapFeeUsage: swapFeeUsage as never,
       nonce,
     }, { programAddress: DEFAULT_PROGRAM_ID as never });
     expect(local.programAddress).toBe(generated.programAddress);
