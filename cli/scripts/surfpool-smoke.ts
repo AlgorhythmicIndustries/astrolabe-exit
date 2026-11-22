@@ -4,7 +4,7 @@ import {
 } from '@solana/kit';
 import { keypairFromFile } from '../src/keypair.js';
 import {
-  DEFAULT_PROGRAM_ID,
+  LOCALNET_PROGRAM_ID,
   activeDestination,
   assertEd25519EscapeSigner,
   buildExecuteEscapeSolInstruction,
@@ -17,6 +17,9 @@ import {
 import { createExitRpc, signInstructions } from '../src/rpc.js';
 
 const RPC_URL = 'http://127.0.0.1:8899';
+const PROGRAM_ID = process.env.ASTROLABE_PROGRAM_ID
+  ? address(process.env.ASTROLABE_PROGRAM_ID)
+  : LOCALNET_PROGRAM_ID;
 
 function requiredEnv(name: string): string {
   const value = process.env[name];
@@ -52,7 +55,7 @@ async function main(): Promise<void> {
     );
   }
 
-  const escapeConfig = await deriveEscapeConfig(settings, DEFAULT_PROGRAM_ID);
+  const escapeConfig = await deriveEscapeConfig(settings, PROGRAM_ID);
   const [settingsAccount, escapeConfigAccount] = await Promise.all([
     exitRpc.getAccountInfo(settings),
     exitRpc.getAccountInfo(escapeConfig),
@@ -97,7 +100,7 @@ async function main(): Promise<void> {
   const [smartAccount, accountBump] = await deriveSmartAccount(
     settings,
     accountIndex,
-    DEFAULT_PROGRAM_ID,
+    PROGRAM_ID,
   );
   if (!await exitRpc.getAccountInfo(smartAccount)) {
     throw new Error(
@@ -106,7 +109,7 @@ async function main(): Promise<void> {
   }
 
   const instruction = buildExecuteEscapeSolInstruction({
-    programId: DEFAULT_PROGRAM_ID,
+    programId: PROGRAM_ID,
     settings,
     escapeConfig,
     smartAccount,

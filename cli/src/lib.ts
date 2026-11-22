@@ -40,7 +40,8 @@ export const PENDING_TRANSFER_DISCRIMINATOR_B58 = '8'; // byte 7
 export const PENDING_OFFRAMP_DISCRIMINATOR_B58 = '9'; // byte 8
 
 export const SYSTEM_PROGRAM_ADDRESS = address('11111111111111111111111111111111');
-export const DEFAULT_PROGRAM_ID = address('7v2QZzbXYTw7Qv1UJN1KaMgPhdP6Y9x9WvczYV21a47o');
+export const DEFAULT_PROGRAM_ID = address('ASTRoLc9Vu5CuWtmXLyeB2ndbBeWy5TX13zfwWwnhcR9');
+export const LOCALNET_PROGRAM_ID = address('7v2QZzbXYTw7Qv1UJN1KaMgPhdP6Y9x9WvczYV21a47o');
 export const TOKEN_PROGRAM_ID = address('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA');
 export const ASSOCIATED_TOKEN_PROGRAM_ID = address(
   'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL',

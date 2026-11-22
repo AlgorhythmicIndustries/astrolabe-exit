@@ -395,7 +395,11 @@ describe('amounts, ATA checks, and PDA derivation', () => {
     );
   });
 
-  it('derives the same EscapeConfig and smart-account PDAs as the SDK', async () => {
+  it('defaults to the mainnet program id and derives the same EscapeConfig and smart-account PDAs as the SDK', async () => {
+    const MAINNET_PROGRAM_ID = 'ASTRoLc9Vu5CuWtmXLyeB2ndbBeWy5TX13zfwWwnhcR9';
+    expect(DEFAULT_PROGRAM_ID).toBe(MAINNET_PROGRAM_ID);
+    expect(ASTROLABE_PROGRAM_PROGRAM_ADDRESS).toBe(MAINNET_PROGRAM_ID);
+
     const settings = testAddress(6);
     const generatedProgramId = ASTROLABE_PROGRAM_PROGRAM_ADDRESS;
     const localEscape = await deriveEscapeConfig(settings, generatedProgramId);
