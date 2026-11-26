@@ -65,6 +65,15 @@ export const DISCRIMINATOR_CONFIGURE_ESCAPE_DESTINATION = 24;
 export const RENT_SYSVAR_ADDRESS = address('SysvarRent111111111111111111111111111111111');
 export const WRAPPED_SOL_MINT = address('So11111111111111111111111111111111111111112');
 export const PHOENIX_PROGRAM_ID = address('EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih');
+export const KLEND_PROGRAM_ID = address('KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD');
+export const KAMINO_LEND_MARKETS: readonly { name: string; market: Address }[] = [
+  { name: 'Main Market', market: address('7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF') },
+  { name: 'JLP Market', market: address('DxXdAyU3kCjnyggvHmY5nAwg5cRbbmdyX3npfDMjjMek') },
+  { name: 'Maple Market', market: address('6WEGfej9B9wjxRs6t4BYpb9iCXd8CpTpJ8fVSNzHCC5y') },
+  { name: 'Huma Market', market: address('52FSGeeokLpgvgAMdqxyt5Hoc2TbUYj5b8yxrEdZ37Vf') },
+  { name: 'OnRe Market', market: address('47tfyEG9SsdEnUm9cw5kY9BXngQGqu3LBoop9j5uTAv8') },
+  { name: 'Figure Market', market: address('CqAoLuqWtavaVE8deBjMKe8ZfSt9ghR6Vb8nfsyabyHA') },
+];
 export const DISCRIMINATOR_EXECUTE_ESCAPE_TOKEN = 26;
 export const DISCRIMINATOR_EXECUTE_ESCAPE_SOL = 27;
 export const TOKEN_ACCOUNT_OWNER_OFFSET = 32;
@@ -904,4 +913,64 @@ export function buildExecuteEscapeTokenInstruction(params: {
       writeU64Le(params.amount),
     ]),
   );
+}
+
+export interface DiscoveredKaminoObligation {
+  marketName: string;
+  market: Address;
+  obligation: Address;
+}
+
+export async function deriveKaminoObligation(owner: Address, market: Address): Promise<Address> {
+  const zero = new Uint8Array(32);
+  const [pda] = await getProgramDerivedAddress({
+    programAddress: KLEND_PROGRAM_ID,
+    seeds: [
+      new Uint8Array([0]),
+      new Uint8Array([0]),
+      addressBytes(owner),
+      addressBytes(market),
+      zero,
+      zero,
+    ],
+  });
+  return pda;
+}
+
+export async function discoverKaminoObligations(
+  rpc: Pick<ExitRpc, 'getAccountInfo'>,
+  smartAccount: Address,
+): Promise<DiscoveredKaminoObligation[]> {
+  const found: DiscoveredKaminoObligation[] = [];
+  for (const listing of KAMINO_LEND_MARKETS) {
+    const obligation = await deriveKaminoObligation(smartAccount, listing.market);
+    const info = await rpc.getAccountInfo(obligation);
+    if (info && info.data.length > 0) {
+      found.push({
+        marketName: listing.name,
+        market: listing.market,
+        obligation,
+      });
+    }
+  }
+  return found;
+}
+
+export function describeStrandedVenues(params: {
+  hasPhoenix: boolean;
+  kaminoObligations: readonly DiscoveredKaminoObligation[];
+}): string | null {
+  const notes: string[] = [];
+  if (params.hasPhoenix) {
+    notes.push(
+      'Phoenix collateral stays in the trader account. This CLI sweeps the wallet, not an open perps position.',
+    );
+  }
+  if (params.kaminoObligations.length > 0) {
+    const markets = params.kaminoObligations.map((o) => o.marketName).join(', ');
+    notes.push(
+      `Kamino Lend obligation(s) found (${markets}) and left in place. This CLI sweeps wallet balances, not Kamino positions.`,
+    );
+  }
+  return notes.length > 0 ? notes.join(' ') : null;
 }

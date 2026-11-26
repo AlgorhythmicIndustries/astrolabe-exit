@@ -35,8 +35,10 @@ import {
   deriveEmergencyExitState,
   deriveEscapeConfig,
   deriveSmartAccount,
+  describeStrandedVenues,
   decodePendingOfframp,
   decodePendingTransfer,
+  discoverKaminoObligations,
   enumeratePendingActivity,
   parseAccountIndices,
   parseAmount,
@@ -263,17 +265,19 @@ program
 program
   .command('show')
   .requiredOption('--settings <address>', 'Settings PDA')
+  .option('--account-index <index>', 'Smart account index to inspect', '0')
   .action(async (options) => {
     const globals = program.opts<CliOptions>();
     const { exitRpc } = createExitRpc(globals.rpc);
     const settings = address(options.settings);
+    const [accountIndex] = parseAccountIndices(String(options.accountIndex ?? '0'));
     const { escapeConfig, config, signers, header } = await fetchSettingsAndEscapeConfig(
       exitRpc,
       settings,
       programIdFrom(globals),
     );
     warnInvalidEscapeSigners(signers);
-    const [smartAccount] = await deriveSmartAccount(settings, 0, programIdFrom(globals));
+    const [smartAccount] = await deriveSmartAccount(settings, accountIndex, programIdFrom(globals));
     const smartInfo = await exitRpc.getAccountInfo(smartAccount);
     const tokens = [];
     for (const tokenProgram of [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]) {
@@ -303,7 +307,10 @@ program
         new Uint8Array([0, 0]),
       ],
     });
-    const phoenix = await exitRpc.getAccountInfo(phoenixTrader);
+    const [phoenix, kaminoObligations] = await Promise.all([
+      exitRpc.getAccountInfo(phoenixTrader),
+      discoverKaminoObligations(exitRpc, smartAccount),
+    ]);
     let active: Address | null = null;
     try {
       active = activeDestination(config);
@@ -312,6 +319,7 @@ program
     }
     console.log(JSON.stringify({
       settings,
+      accountIndex,
       escapeConfig,
       compromiseLocked: header.compromiseLocked,
       eeConfigured: header.eeConfigured,
@@ -324,9 +332,11 @@ program
       lamports: smartInfo ? String(smartInfo.lamports) : null,
       tokens,
       phoenixTrader: phoenix ? phoenixTrader : null,
-      stranded: phoenix
-        ? 'Phoenix collateral stays in the trader account. This CLI sweeps the wallet, not an open perps position.'
-        : null,
+      kaminoObligations,
+      stranded: describeStrandedVenues({
+        hasPhoenix: Boolean(phoenix),
+        kaminoObligations,
+      }),
     }, null, 2));
   });
 

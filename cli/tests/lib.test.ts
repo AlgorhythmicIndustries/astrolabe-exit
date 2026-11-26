@@ -58,6 +58,7 @@ import {
   assertEd25519EscapeSigner,
   buildCancelEscapeDestinationInstruction,
   buildCancelOfframpInstruction,
+  buildCancelPendingInstruction,
   buildCancelSendInstruction,
   buildConfigureEscapeDestinationInstruction,
   buildExecuteEscapeSolInstruction,
@@ -621,6 +622,39 @@ describe('pending compromise-lock and cancel instruction parity', () => {
     expect(data).toHaveLength(9);
     expect(data.readBigUInt64LE(1)).toBe(nonce);
   });
+
+  it('replaces token slots with SystemProgram for PendingAssetKind.Sol send and offramp cancels', () => {
+    const account = {
+      assetKind: PendingAssetKind.Sol,
+      nonce,
+      rentRefundDestination: rentDestination,
+      sourceTokenAccount: sourceToken,
+      escrowTokenAccount: escrowToken,
+      mint,
+      tokenProgram: TOKEN_PROGRAM_ID,
+    };
+    for (const kind of ['send', 'offramp'] as const) {
+      const built = buildCancelPendingInstruction({
+        kind,
+        programId: DEFAULT_PROGRAM_ID,
+        settings,
+        smartAccount,
+        payer,
+        signer,
+        pending: pendingTransfer,
+        account,
+      });
+      const accounts = built.accounts ?? [];
+      expect(accounts[2]?.address).toBe(smartAccount);
+      expect(accounts[2]?.role).toBe(AccountRole.WRITABLE);
+      expect(accounts[6]?.address).toBe(SYSTEM_PROGRAM_ADDRESS);
+      expect(accounts[7]?.address).toBe(SYSTEM_PROGRAM_ADDRESS);
+      expect(accounts[8]?.address).toBe(SYSTEM_PROGRAM_ADDRESS);
+      expect(accounts[8]?.role).toBe(AccountRole.READONLY);
+      expect(accounts[9]?.address).toBe(SYSTEM_PROGRAM_ADDRESS);
+      expect(Buffer.from(built.data ?? [])[0]).toBe(kind === 'send' ? 30 : 33);
+    }
+  });
 });
 
 describe('execute-escape instruction parity with generated Codama builders', () => {
@@ -707,6 +741,33 @@ describe('execute-escape instruction parity with generated Codama builders', () 
     expect(Buffer.from(local.data ?? [])).toEqual(Buffer.from(generated.data));
     expect(Buffer.from(local.data ?? []).toString('hex')).toBe('1a07f90807060504030201');
     expect(localAccountMetas(local)).toEqual(generatedAccountMetas(generated.accounts));
+    expect(local.accounts?.[2]?.role).toBe(AccountRole.READONLY);
+  });
+
+  it('marks smartAccount writable when ExecuteEscapeToken requests reclaimRent', () => {
+    const base = {
+      programId: DEFAULT_PROGRAM_ID,
+      settings,
+      escapeConfig,
+      smartAccount,
+      escapeSigner,
+      sourceToken,
+      destinationToken,
+      mint,
+      tokenProgram: TOKEN_PROGRAM_ID,
+      accountIndex,
+      accountBump,
+      amount,
+      emergencyExitState: SYSTEM_PROGRAM_ADDRESS,
+    };
+    const withoutReclaim = buildExecuteEscapeTokenInstruction(base);
+    const withReclaim = buildExecuteEscapeTokenInstruction({ ...base, reclaimRent: true });
+    expect(withoutReclaim.accounts?.[2]?.role).toBe(AccountRole.READONLY);
+    expect(withReclaim.accounts?.[2]?.role).toBe(AccountRole.WRITABLE);
+    expect(Buffer.from(withReclaim.data ?? [])).toEqual(Buffer.from(withoutReclaim.data ?? []));
+    expect(
+      withReclaim.accounts?.map((a, idx) => (idx === 2 ? { ...a, role: AccountRole.READONLY } : a)),
+    ).toEqual(withoutReclaim.accounts);
   });
 });
 
@@ -757,5 +818,54 @@ describe('configure escape destination parity', () => {
     const sdk = generated(eeState);
     expect(localAccountMetas(local)[6]).toEqual({ address: eeState, role: AccountRole.READONLY });
     expect(localAccountMetas(local)).toEqual(generatedAccountMetas(sdk.accounts));
+  });
+});
+
+describe('Kamino obligation discovery (D136)', () => {
+  it('derives the same obligation PDAs as the SDK across every listed market', async () => {
+    const sdk = await import('@astrolabe/program-v2-sdk');
+    const localLib = await import('../src/lib.js');
+    const smartAccount = testAddress(77);
+
+    expect(localLib.KAMINO_LEND_MARKETS.map((m) => m.market)).toEqual(
+      sdk.EE_GUARD_KAMINO_MARKETS,
+    );
+    for (const listing of localLib.KAMINO_LEND_MARKETS) {
+      const localPda = await localLib.deriveKaminoObligation(smartAccount, listing.market);
+      const sdkPda = await sdk.deriveKaminoObligation(smartAccount, listing.market as never);
+      expect(localPda).toBe(sdkPda);
+    }
+  });
+
+  it('reports discovered Kamino obligations and combines stranded venue guidance', async () => {
+    const localLib = await import('../src/lib.js');
+    const smartAccount = testAddress(78);
+    const mainObligation = await localLib.deriveKaminoObligation(
+      smartAccount,
+      localLib.KAMINO_LEND_MARKETS[0].market,
+    );
+    const found = await localLib.discoverKaminoObligations(
+      {
+        getAccountInfo: async (target) =>
+          target === mainObligation ? { lamports: 1000n, data: new Uint8Array([1, 2, 3]) } : null,
+      },
+      smartAccount,
+    );
+    expect(found).toEqual([
+      {
+        marketName: 'Main Market',
+        market: localLib.KAMINO_LEND_MARKETS[0].market,
+        obligation: mainObligation,
+      },
+    ]);
+    expect(
+      localLib.describeStrandedVenues({ hasPhoenix: false, kaminoObligations: found }),
+    ).toContain('Main Market');
+    expect(
+      localLib.describeStrandedVenues({ hasPhoenix: true, kaminoObligations: found }),
+    ).toContain('Phoenix');
+    expect(
+      localLib.describeStrandedVenues({ hasPhoenix: false, kaminoObligations: [] }),
+    ).toBeNull();
   });
 });
