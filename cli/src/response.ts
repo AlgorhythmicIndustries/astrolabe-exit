@@ -1,350 +1,50 @@
-import {
-  AccountRole,
-  address,
-  type Address,
-  type Instruction,
-  type KeyPairSigner,
-} from '@solana/kit';
 import { Buffer } from 'node:buffer';
 import {
-  ASSOCIATED_TOKEN_PROGRAM_ID,
   PENDING_CANCEL_LABEL,
-  SYSTEM_PROGRAM_ADDRESS,
-  TOKEN_PROGRAM_ID,
-  activeDestination,
-  addressFromBytes,
   assertEd25519EscapeSigner,
   buildCancelEscapeDestinationInstruction,
   buildCancelPendingInstruction,
-  buildExecuteEscapeSolInstruction,
-  buildExecuteEscapeTokenInstruction,
   buildSetCompromiseLockInstruction,
-  deriveAssociatedTokenAddress,
-  deriveEmergencyExitState,
   deriveEscapeConfig,
   deriveSmartAccount,
   enumeratePendingActivity,
-  parseEscapeConfig,
   parseSettings,
   parseSettingsHeader,
   type EnumeratedPendingOfframp,
-  type EscapeConfig,
   type EnumeratedPendingSend,
   type PendingCancelKind,
-  type PendingEnumerationError,
-  type PendingOfframpSummary,
-  type PendingSendSummary,
 } from './lib.js';
-import type { ExitRpc } from './rpc.js';
+import { runSweepPhases } from './responseSweep.js';
+import {
+  TOKEN_2022_PROGRAM_ID,
+  message,
+  normalizeIndices,
+  readEscapeConfig,
+  unixSeconds,
+  validateResume,
+  type CompromiseResponseReport,
+  type EscapeDestinationDecision,
+  type ResponseContext,
+  type ResponseOperation,
+  type ResponseOperationStatus,
+  type ResponsePhase,
+  type ResponseSubmit,
+  type RunCompromiseResponseParams,
+  type SolSweepSnapshot,
+  type TokenSweepSnapshot,
+} from './responseTypes.js';
 
-export const TOKEN_2022_PROGRAM_ID = address(
-  'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb',
-);
-
-export type ResponsePhase =
-  | 'lock'
-  | 'cancel-escape-destination'
-  | 'cancel-send'
-  | 'cancel-offramp'
-  | 'sweep-config'
-  | 'sweep-token'
-  | 'sweep-sol'
-  | 'verification';
-export type ResponseOperationStatus = 'succeeded' | 'failed' | 'already-complete' | 'skipped';
-
-export type ResponseOperation = {
-  id: string;
-  attempt: number;
-  phase: ResponsePhase;
-  target: string;
-  status: ResponseOperationStatus;
-  signature?: string;
-  error?: string;
-  detail?: Record<string, string | number | boolean | null>;
-  recordedAt: string;
-};
-
-export type TokenSweepSnapshot = {
-  accountIndex: number;
-  smartAccount: string;
-  sourceToken: string;
-  destinationToken: string;
-  mint: string;
-  tokenProgram: string;
-  rawAmount: string;
-  extensionBearing: boolean;
-  frozen: boolean;
-  rentOnly: boolean;
-};
-
-export type SolSweepSnapshot = {
-  accountIndex: number;
-  smartAccount: string;
-  balanceLamports: string;
-  rentExemptMinimumLamports: string;
-  spendableLamports: string;
-};
-
-export type CompromiseResponseReport = {
-  schema: 'astrolabe-compromise-response/v1';
-  attempt: number;
-  startedAt: string;
-  updatedAt: string;
-  completedAt: string | null;
-  outcome: 'running' | 'complete' | 'partial' | 'blocked';
-  rpcUrl: string;
-  programId: string;
-  settings: string;
-  escapeSigner: string;
-  feePayer: string;
-  accountIndices: number[];
-  lockConfirmed: boolean;
-  destination: string | null;
-  pending: {
-    sends: PendingSendSummary[];
-    offramps: PendingOfframpSummary[];
-    enumerationErrors: PendingEnumerationError[];
-  };
-  remainingPending: {
-    sends: PendingSendSummary[];
-    offramps: PendingOfframpSummary[];
-    enumerationErrors: PendingEnumerationError[];
-  } | null;
-  sweeps: { tokens: TokenSweepSnapshot[]; sol: SolSweepSnapshot[] };
-  operations: ResponseOperation[];
-};
-
-export type ResponseSubmit = (
-  instructions: Instruction[],
-  context: { phase: ResponsePhase; target: Address },
-) => Promise<string>;
-/** The operator's call on a pending escape destination, named so a different one is not touched. */
-export type EscapeDestinationDecision = {
-  action: 'cancel' | 'keep';
-  pendingDestination: Address;
-};
-
-export type RunCompromiseResponseParams = {
-  connection: ExitRpc;
-  rpcUrl: string;
-  programId: Address;
-  settings: Address;
-  escapeSigner: KeyPairSigner;
-  feePayer: KeyPairSigner;
-  accountIndices: number[];
-  submit: ResponseSubmit;
-  escapeDestinationDecision?: EscapeDestinationDecision;
-  resumeReport?: CompromiseResponseReport;
-  onReport?: (report: CompromiseResponseReport) => void | Promise<void>;
-  now?: () => Date;
-};
-
-type TokenSweep = TokenSweepSnapshot & {
-  source: Address;
-  destination: Address;
-  mintKey: Address;
-  tokenProgramKey: Address;
-};
-
-function message(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function unixSeconds(date: Date): bigint {
-  return BigInt(Math.floor(date.getTime() / 1000));
-}
-
-function normalizeIndices(indices: number[]): number[] {
-  const result = [...new Set(indices)].sort((a, b) => a - b);
-  for (const index of result) {
-    if (!Number.isInteger(index) || index < 0 || index > 255) {
-      throw new Error(`Smart account index must be an integer from 0 to 255: ${index}`);
-    }
-  }
-  return result;
-}
-
-function createAtaIdempotent(params: {
-  payer: Address;
-  ata: Address;
-  owner: Address;
-  mint: Address;
-  tokenProgram: Address;
-}): Instruction {
-  return {
-    programAddress: ASSOCIATED_TOKEN_PROGRAM_ID,
-    accounts: [
-      { address: params.payer, role: AccountRole.WRITABLE_SIGNER },
-      { address: params.ata, role: AccountRole.WRITABLE },
-      { address: params.owner, role: AccountRole.READONLY },
-      { address: params.mint, role: AccountRole.READONLY },
-      { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
-      { address: params.tokenProgram, role: AccountRole.READONLY },
-    ],
-    data: Buffer.from([1]),
-  };
-}
-
-function readTokenAmount(data: Buffer): bigint {
-  if (data.length < 165) {
-    throw new Error(`token account is ${data.length} bytes; expected at least 165`);
-  }
-  return data.readBigUInt64LE(64);
-}
-
-function validateResume(
-  report: CompromiseResponseReport,
-  settings: Address,
-  programId: Address,
-): void {
-  if (report.schema !== 'astrolabe-compromise-response/v1') {
-    throw new Error(`Unsupported response report schema: ${String(report.schema)}`);
-  }
-  if (report.settings !== settings || report.programId !== programId) {
-    throw new Error('Resume report settings/program id do not match this response invocation.');
-  }
-}
-
-async function enumerateTokenSweeps(params: {
-  connection: ExitRpc;
-  smartAccount: Address;
-  accountIndex: number;
-  destination: Address;
-  attempt: number;
-  recordedAt: string;
-}): Promise<{ sweeps: TokenSweep[]; skipped: ResponseOperation[] }> {
-  const sweeps: TokenSweep[] = [];
-  const skipped: ResponseOperation[] = [];
-  for (const tokenProgram of [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]) {
-    let result;
-    try {
-      result = await params.connection.getTokenAccountsByOwner(
-        params.smartAccount,
-        { programId: tokenProgram },
-      );
-    } catch (error) {
-      skipped.push({
-        id: `${params.attempt}:sweep-token-enumeration:${tokenProgram}`,
-        attempt: params.attempt,
-        phase: 'sweep-token',
-        target: tokenProgram,
-        status: 'failed',
-        error: `Token-account enumeration failed: ${message(error)}`,
-        detail: { accountIndex: params.accountIndex, smartAccount: params.smartAccount },
-        recordedAt: params.recordedAt,
-      });
-      continue;
-    }
-    for (const { pubkey, account } of result) {
-      try {
-        const data = Buffer.from(account.data);
-        const amount = readTokenAmount(data);
-        const mint = addressFromBytes(data.subarray(0, 32));
-        const frozen = data[108] === 2;
-        const classic = tokenProgram === TOKEN_PROGRAM_ID && data.length === 165;
-        if (frozen) {
-          skipped.push({
-            id: `${params.attempt}:sweep-token:${pubkey}`,
-            attempt: params.attempt,
-            phase: 'sweep-token',
-            target: pubkey,
-            status: 'skipped',
-            error: 'Frozen token account cannot be swept or closed.',
-            detail: { accountIndex: params.accountIndex, rawAmount: amount.toString(), mint },
-            recordedAt: params.recordedAt,
-          });
-          continue;
-        }
-        if (amount === 0n && !classic) {
-          skipped.push({
-            id: `${params.attempt}:sweep-token:${pubkey}`,
-            attempt: params.attempt,
-            phase: 'sweep-token',
-            target: pubkey,
-            status: 'skipped',
-            error: 'Empty Token-2022 account left open: the escape path closes classic SPL Token accounts only.',
-            detail: { accountIndex: params.accountIndex, mint },
-            recordedAt: params.recordedAt,
-          });
-          continue;
-        }
-        if (amount === 0n && classic) {
-          sweeps.push({
-            accountIndex: params.accountIndex,
-            smartAccount: params.smartAccount,
-            sourceToken: pubkey,
-            destinationToken: pubkey,
-            mint,
-            tokenProgram,
-            rawAmount: '0',
-            extensionBearing: false,
-            frozen: false,
-            rentOnly: true,
-            source: pubkey,
-            destination: pubkey,
-            mintKey: mint,
-            tokenProgramKey: tokenProgram,
-          });
-          continue;
-        }
-        const destination = await deriveAssociatedTokenAddress(params.destination, mint, tokenProgram);
-        sweeps.push({
-          accountIndex: params.accountIndex,
-          smartAccount: params.smartAccount,
-          sourceToken: pubkey,
-          destinationToken: destination,
-          mint,
-          tokenProgram,
-          rawAmount: amount.toString(),
-          extensionBearing: data.length > 165,
-          frozen: false,
-          rentOnly: false,
-          source: pubkey,
-          destination,
-          mintKey: mint,
-          tokenProgramKey: tokenProgram,
-        });
-      } catch (error) {
-        skipped.push({
-          id: `${params.attempt}:sweep-token-decode:${pubkey}`,
-          attempt: params.attempt,
-          phase: 'sweep-token',
-          target: pubkey,
-          status: 'failed',
-          error: `Token-account decode failed: ${message(error)}`,
-          detail: {
-            accountIndex: params.accountIndex,
-            tokenProgram,
-          },
-          recordedAt: params.recordedAt,
-        });
-      }
-    }
-  }
-  return { sweeps, skipped };
-}
-
-type SettingsHeader = ReturnType<typeof parseSettingsHeader>;
-type PendingActivity = Awaited<ReturnType<typeof enumeratePendingActivity>>;
-type RecordExtra = Partial<Pick<ResponseOperation, 'signature' | 'error' | 'detail'>>;
-
-/** Everything the phases share; built once by `loadResponseContext`. */
-type ResponseContext = {
-  params: RunCompromiseResponseParams;
-  report: CompromiseResponseReport;
-  attempt: number;
-  header: SettingsHeader;
-  activity: PendingActivity;
-  clock: () => Date;
-  /** Set when sweeping could promote a pending escape destination nobody vouched for. */
-  sweepHold: string | null;
-  persist: () => Promise<void>;
-  record: (
-    phase: ResponsePhase,
-    target: Address,
-    status: ResponseOperationStatus,
-    extra?: RecordExtra,
-  ) => Promise<void>;
+export {
+  TOKEN_2022_PROGRAM_ID,
+  type CompromiseResponseReport,
+  type EscapeDestinationDecision,
+  type ResponseOperation,
+  type ResponseOperationStatus,
+  type ResponsePhase,
+  type ResponseSubmit,
+  type RunCompromiseResponseParams,
+  type SolSweepSnapshot,
+  type TokenSweepSnapshot,
 };
 
 /**
@@ -489,16 +189,6 @@ async function runLockPhase(context: ResponseContext): Promise<void> {
   }
 }
 
-async function readEscapeConfig(
-  context: ResponseContext,
-  escapeConfig: Address,
-): Promise<EscapeConfig | null> {
-  const { params } = context;
-  const info = await params.connection.getAccountInfo(escapeConfig);
-  if (!info || info.owner !== params.programId) return null;
-  return parseEscapeConfig(Buffer.from(info.data));
-}
-
 /**
  * Phase 2: whoever compromised the account may have staged the pending escape
  * destination, and once matured the first sweep promotes it. It may equally
@@ -640,248 +330,7 @@ async function cancelPending(
   }
 }
 
-/** Phase 4: resolve the escape destination, then sweep tokens and SOL from every smart account. */
-async function runSweepPhases(context: ResponseContext): Promise<void> {
-  const { params, report, record } = context;
-  const escapeConfig = await deriveEscapeConfig(params.settings, params.programId);
-  if (context.sweepHold) {
-    await record('sweep-config', escapeConfig, 'skipped', { error: context.sweepHold });
-    return;
-  }
-  let destination: Address | null = null;
-  try {
-    const config = await readEscapeConfig(context, escapeConfig);
-    if (!config) {
-      throw new Error(`EscapeConfig not found or has wrong owner: ${escapeConfig}`);
-    }
-    destination = activeDestination(config, unixSeconds(context.clock()));
-    report.destination = destination;
-  } catch (error) {
-    await record('sweep-config', escapeConfig, 'failed', { error: message(error) });
-    return;
-  }
-
-  const emergencyExitState = context.header.eeConfigured
-    ? await deriveEmergencyExitState(params.settings, params.programId)
-    : undefined;
-
-  for (const accountIndex of report.accountIndices) {
-    const [smartAccount, accountBump] = await deriveSmartAccount(
-      params.settings,
-      accountIndex,
-      params.programId,
-    );
-    let smartInfo;
-    try {
-      smartInfo = await params.connection.getAccountInfo(smartAccount);
-    } catch (error) {
-      for (const phase of ['sweep-token', 'sweep-sol'] as const) {
-        await record(phase, smartAccount, 'failed', {
-          error: `Smart-account preflight failed: ${message(error)}`,
-          detail: { accountIndex },
-        });
-      }
-      continue;
-    }
-    if (!smartInfo) {
-      await record('sweep-sol', smartAccount, 'already-complete', {
-        detail: { accountIndex, reason: 'smart-account-absent' },
-      });
-      continue;
-    }
-
-    const sweep = { escapeConfig, destination, emergencyExitState, smartAccount, accountIndex, accountBump };
-    await sweepTokens(context, sweep);
-    await sweepSol(context, { ...sweep, smartAccountDataLength: smartInfo.data.length });
-  }
-}
-
-type SweepTarget = {
-  escapeConfig: Address;
-  destination: Address;
-  emergencyExitState: Address | undefined;
-  smartAccount: Address;
-  accountIndex: number;
-  accountBump: number;
-};
-
-/** Sweep every token account the smart account owns, then close empty classic accounts. */
-async function sweepTokens(context: ResponseContext, sweep: SweepTarget): Promise<void> {
-  const { params, report, record, attempt, clock, persist } = context;
-  const { smartAccount, accountIndex } = sweep;
-  let enumerated;
-  try {
-    enumerated = await enumerateTokenSweeps({
-      connection: params.connection,
-      smartAccount,
-      accountIndex,
-      destination: sweep.destination,
-      attempt,
-      recordedAt: clock().toISOString(),
-    });
-  } catch (error) {
-    await record('sweep-token', smartAccount, 'failed', {
-      error: `Token enumeration failed: ${message(error)}`,
-      detail: { accountIndex },
-    });
-    return;
-  }
-  report.operations.push(...enumerated.skipped);
-  report.sweeps.tokens.push(...enumerated.sweeps.map(({
-    source: _source,
-    destination: _destination,
-    mintKey: _mint,
-    tokenProgramKey: _program,
-    ...snapshot
-  }) => snapshot));
-  await persist();
-
-  for (const token of enumerated.sweeps) {
-    let latest;
-    try {
-      latest = await params.connection.getAccountInfo(token.source);
-    } catch (error) {
-      await record('sweep-token', token.source, 'failed', {
-        error: `Source token preflight failed: ${message(error)}`,
-        detail: { accountIndex },
-      });
-      continue;
-    }
-    if (!latest) {
-      await record('sweep-token', token.source, 'already-complete', {
-        detail: { accountIndex, reason: 'source-closed-before-submit' },
-      });
-      continue;
-    }
-    const latestAmount = readTokenAmount(Buffer.from(latest.data));
-    if (latestAmount === 0n && !token.rentOnly) {
-      await record('sweep-token', token.source, 'already-complete', {
-        detail: { accountIndex, reason: 'source-empty-before-submit' },
-      });
-      continue;
-    }
-    try {
-      const instruction = buildExecuteEscapeTokenInstruction({
-        programId: params.programId,
-        settings: params.settings,
-        escapeConfig: sweep.escapeConfig,
-        smartAccount,
-        escapeSigner: params.escapeSigner.address,
-        sourceToken: token.source,
-        destinationToken: token.rentOnly ? SYSTEM_PROGRAM_ADDRESS : token.destination,
-        mint: token.rentOnly ? SYSTEM_PROGRAM_ADDRESS : token.mintKey,
-        tokenProgram: token.tokenProgramKey,
-        accountIndex,
-        accountBump: sweep.accountBump,
-        amount: 0n,
-        emergencyExitState: sweep.emergencyExitState,
-        reclaimRent: true,
-      });
-      const signature = await params.submit(
-        token.rentOnly
-          ? [instruction]
-          : [
-              createAtaIdempotent({
-                payer: params.feePayer.address,
-                ata: token.destination,
-                owner: sweep.destination,
-                mint: token.mintKey,
-                tokenProgram: token.tokenProgramKey,
-              }),
-              instruction,
-            ],
-        { phase: 'sweep-token', target: token.source },
-      );
-      await record('sweep-token', token.source, 'succeeded', { signature });
-    } catch (error) {
-      let empty = false;
-      try {
-        const latestAfter = await params.connection.getAccountInfo(token.source);
-        empty = latestAfter === null
-          || (!token.rentOnly && readTokenAmount(Buffer.from(latestAfter.data)) === 0n);
-      } catch {
-        // Preserve the original sweep failure; a rerun will re-read the source.
-      }
-      await record('sweep-token', token.source, empty ? 'already-complete' : 'failed', {
-        error: message(error),
-        detail: empty ? { accountIndex, reason: 'empty-after-submit-error-or-lost-race' } : { accountIndex },
-      });
-    }
-  }
-}
-
-/** Sweep spendable lamports (balance above rent-exempt minimum) from one smart account. */
-async function sweepSol(
-  context: ResponseContext,
-  sweep: SweepTarget & { smartAccountDataLength: number },
-): Promise<void> {
-  const { params, report, record, persist } = context;
-  const { smartAccount, accountIndex } = sweep;
-  let preflight: { rentMinimum: bigint; balance: bigint };
-  try {
-    const rentMinimum = BigInt(
-      await params.connection.getMinimumBalanceForRentExemption(sweep.smartAccountDataLength),
-    );
-    const latestSmart = await params.connection.getAccountInfo(smartAccount);
-    preflight = { rentMinimum, balance: BigInt(latestSmart?.lamports ?? 0) };
-  } catch (error) {
-    await record('sweep-sol', smartAccount, 'failed', {
-      error: `SOL sweep preflight failed: ${message(error)}`,
-      detail: { accountIndex },
-    });
-    return;
-  }
-  const { rentMinimum, balance } = preflight;
-  const spendableOf = (lamports: bigint): bigint => (lamports > rentMinimum ? lamports - rentMinimum : 0n);
-  const spendable = spendableOf(balance);
-  report.sweeps.sol.push({
-    accountIndex,
-    smartAccount,
-    balanceLamports: balance.toString(),
-    rentExemptMinimumLamports: rentMinimum.toString(),
-    spendableLamports: spendable.toString(),
-  });
-  await persist();
-  if (spendable === 0n) {
-    await record('sweep-sol', smartAccount, 'already-complete', {
-      detail: { accountIndex, reason: 'no-spendable-lamports' },
-    });
-    return;
-  }
-  try {
-    const signature = await params.submit([
-      buildExecuteEscapeSolInstruction({
-        programId: params.programId,
-        settings: params.settings,
-        escapeConfig: sweep.escapeConfig,
-        smartAccount,
-        escapeSigner: params.escapeSigner.address,
-        destination: sweep.destination,
-        accountIndex,
-        accountBump: sweep.accountBump,
-        lamports: 0n,
-        emergencyExitState: sweep.emergencyExitState,
-      }),
-    ], { phase: 'sweep-sol', target: smartAccount });
-    await record('sweep-sol', smartAccount, 'succeeded', { signature });
-  } catch (error) {
-    let afterSpendable = spendable;
-    try {
-      const after = await params.connection.getAccountInfo(smartAccount);
-      afterSpendable = spendableOf(BigInt(after?.lamports ?? 0));
-    } catch {
-      // Preserve the original sweep failure; a rerun will re-read the balance.
-    }
-    await record('sweep-sol', smartAccount, afterSpendable === 0n ? 'already-complete' : 'failed', {
-      error: message(error),
-      detail: afterSpendable === 0n
-        ? { accountIndex, reason: 'empty-after-submit-error-or-lost-race' }
-        : { accountIndex, remainingSpendableLamports: afterSpendable.toString() },
-    });
-  }
-}
-
-/** Phase 4: re-enumerate pending activity and grade the attempt `complete` / `partial`. */
+/** Phase 5: re-enumerate pending activity and grade the attempt `complete` / `partial`. */
 async function runVerification(context: ResponseContext): Promise<void> {
   const { params, report, record, attempt, clock, persist } = context;
   try {

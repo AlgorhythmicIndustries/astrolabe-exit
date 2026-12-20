@@ -1,28 +1,46 @@
 import {
   AccountRole,
-  address,
-  getAddressDecoder,
-  getAddressEncoder,
-  getProgramDerivedAddress,
   type Address,
   type Instruction,
   type ProgramDerivedAddress,
 } from '@solana/kit';
 import { Buffer } from 'node:buffer';
 import {
-  decodePendingOfframp,
-  decodePendingTransfer,
-  PENDING_OFFRAMP_ACCOUNT_DISCRIMINATOR,
-  PENDING_OFFRAMP_ACCOUNT_SIZE,
-  PENDING_OFFRAMP_SETTINGS_OFFSET,
-  PENDING_TRANSFER_ACCOUNT_DISCRIMINATOR,
-  PENDING_TRANSFER_ACCOUNT_SIZE,
-  PENDING_TRANSFER_SETTINGS_OFFSET,
-  PendingAssetKind,
-  type PendingTransferAccount,
-} from './pending.js';
+  addressBytes,
+  addressFromBytes,
+  assertValidAccountIndex,
+  ASSOCIATED_TOKEN_PROGRAM_ID,
+  DEFAULT_PROGRAM_ID,
+  derivePda,
+  DISCRIMINATOR_CANCEL_ESCAPE_DESTINATION,
+  DISCRIMINATOR_CONFIGURE_ESCAPE_DESTINATION,
+  DISCRIMINATOR_EXECUTE_ESCAPE_SOL,
+  DISCRIMINATOR_EXECUTE_ESCAPE_TOKEN,
+  DISCRIMINATOR_SET_COMPROMISE_LOCK,
+  ESCAPE_CONFIG_DISCRIMINATOR,
+  ESCAPE_CONFIG_LEN,
+  ESCAPE_DESTINATION_OFFSET,
+  ESCAPE_PENDING_ACTIVATION_TS_OFFSET,
+  ESCAPE_PENDING_DESTINATION_OFFSET,
+  ix,
+  meta,
+  PERMISSION_ESCAPE,
+  RENT_SYSVAR_ADDRESS,
+  SEED_EMERGENCY_EXIT,
+  SEED_ESCAPE_CONFIG,
+  SEED_PREFIX,
+  SEED_SMART_ACCOUNT,
+  SETTINGS_COMPROMISE_LOCK_OFFSET,
+  SETTINGS_DISCRIMINATOR,
+  SETTINGS_HEADER_LEN,
+  SETTINGS_SIGNER_LEN,
+  SYSTEM_PROGRAM_ADDRESS,
+  TOKEN_ACCOUNT_OWNER_OFFSET,
+  writeU64Le,
+} from './constants.js';
 import type { ExitRpc } from './rpc.js';
 
+export * from './constants.js';
 export {
   decodePendingOfframp,
   decodePendingTransfer,
@@ -33,126 +51,9 @@ export {
   PENDING_TRANSFER_ACCOUNT_SIZE,
   PENDING_TRANSFER_SETTINGS_OFFSET,
   PendingAssetKind,
-};
-
-/** Base58 encoding of a single discriminator byte for `getProgramAccounts` memcmp. */
-export const PENDING_TRANSFER_DISCRIMINATOR_B58 = '8'; // byte 7
-export const PENDING_OFFRAMP_DISCRIMINATOR_B58 = '9'; // byte 8
-
-export const SYSTEM_PROGRAM_ADDRESS = address('11111111111111111111111111111111');
-export const DEFAULT_PROGRAM_ID = address('ASTRoLc9Vu5CuWtmXLyeB2ndbBeWy5TX13zfwWwnhcR9');
-export const LOCALNET_PROGRAM_ID = address('7v2QZzbXYTw7Qv1UJN1KaMgPhdP6Y9x9WvczYV21a47o');
-export const TOKEN_PROGRAM_ID = address('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA');
-export const ASSOCIATED_TOKEN_PROGRAM_ID = address(
-  'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL',
-);
-
-export const SETTINGS_DISCRIMINATOR = 2;
-export const ESCAPE_CONFIG_DISCRIMINATOR = 6;
-export const SETTINGS_HEADER_LEN = 24;
-export const SETTINGS_COMPROMISE_LOCK_OFFSET = 5;
-export const DISCRIMINATOR_SET_COMPROMISE_LOCK = 35;
-export const DISCRIMINATOR_CANCEL_ESCAPE_DESTINATION = 25;
-export const DISCRIMINATOR_CANCEL_SEND = 30;
-export const DISCRIMINATOR_CANCEL_OFFRAMP = 33;
-export const SETTINGS_SIGNER_LEN = 35;
-export const ESCAPE_CONFIG_LEN = 112;
-export const ESCAPE_DESTINATION_OFFSET = 40;
-export const ESCAPE_PENDING_DESTINATION_OFFSET = 72;
-export const ESCAPE_PENDING_ACTIVATION_TS_OFFSET = 104;
-export const PERMISSION_ESCAPE = 1 << 2;
-export const DISCRIMINATOR_CONFIGURE_ESCAPE_DESTINATION = 24;
-export const RENT_SYSVAR_ADDRESS = address('SysvarRent111111111111111111111111111111111');
-export const WRAPPED_SOL_MINT = address('So11111111111111111111111111111111111111112');
-export const PHOENIX_PROGRAM_ID = address('EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih');
-export const KLEND_PROGRAM_ID = address('KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD');
-export const KFARMS_PROGRAM_ID = address('FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr');
-export const KAMINO_LEND_MARKETS: readonly { name: string; market: Address }[] = [
-  { name: 'Main Market', market: address('7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF') },
-  { name: 'JLP Market', market: address('DxXdAyU3kCjnyggvHmY5nAwg5cRbbmdyX3npfDMjjMek') },
-  { name: 'Maple Market', market: address('6WEGfej9B9wjxRs6t4BYpb9iCXd8CpTpJ8fVSNzHCC5y') },
-  { name: 'Huma Market', market: address('52FSGeeokLpgvgAMdqxyt5Hoc2TbUYj5b8yxrEdZ37Vf') },
-  { name: 'OnRe Market', market: address('47tfyEG9SsdEnUm9cw5kY9BXngQGqu3LBoop9j5uTAv8') },
-  { name: 'Figure Market', market: address('CqAoLuqWtavaVE8deBjMKe8ZfSt9ghR6Vb8nfsyabyHA') },
-];
-export const KAMINO_EARN_VAULT_FARMS: readonly {
-  name: string;
-  vault: Address;
-  farm: Address;
-}[] = [
-  {
-    name: 'Steakhouse USDC',
-    vault: address('HDsayqAsDWy3QvANGqh2yNraqcD8Fnjgh73Mhb3WRS5E'),
-    farm: address('9FVjHqduhDPMVqvu3cXiEBjU6nvxvGdCCLRwd9WpVRZj'),
-  },
-  {
-    name: 'Steakhouse High Yield USDC',
-    vault: address('BEEfo7xwgK2ZP13Pxo7qqTPzAteKJmXjVWtMWcXSvbn2'),
-    farm: address('AfHyEfJxNsFoqzcaczHhyxz6Hbmpjh7Qpk71SLD753Ny'),
-  },
-  {
-    name: 'RWA USDC',
-    vault: address('DWSXb18xZApz29vnQpgR2m6MynCT7PznaXt7Ut7M7KaP'),
-    farm: address('ArwyAHmnFmbKbUxC2fnK5VUEpspHrnoFtJ22bvEyriKk'),
-  },
-  {
-    name: 'Allez USDC',
-    vault: address('A1USdzqDHmw5oz97AkqAGLxEQZfFjASZFuy4T6Qdvnpo'),
-    farm: address('CFeJb2yzZJBuqLyZuXMfv1CRUpif7E8HgfwXqHD7Ubea'),
-  },
-  {
-    name: 'USDC Prime',
-    vault: address('9E69U4GzWhryRaPe8DYpco6Z9vTZY6gg8w6W2QsBACEj'),
-    farm: address('6XmZCys8MMyMZuUGcMJGSDjXRfTxHNkK6xHNn9RmwJK8'),
-  },
-  {
-    name: 'Solana Mobile USDC Earn',
-    vault: address('3SMNuqK7m13KorY9gX8DzjQAVXGbhgRVni65Pk6LTBgC'),
-    farm: address('GXMTWzXiPnpt1TAR7R7dXAkFjH53HMmZkD8A8EeuXkbt'),
-  },
-  {
-    name: 'Galaxy USDT',
-    vault: address('FPQNECVaw9qCHTJ7JRQXQUV94YffmhX3he5khUgx4m3j'),
-    farm: address('2CrFm3WpRvsdDx3T8G3BNct9KSncRzutkucZSv9mHEWQ'),
-  },
-];
-export const DISCRIMINATOR_EXECUTE_ESCAPE_TOKEN = 26;
-export const DISCRIMINATOR_EXECUTE_ESCAPE_SOL = 27;
-export const TOKEN_ACCOUNT_OWNER_OFFSET = 32;
-
-const SEED_PREFIX = Buffer.from('smart_account');
-const SEED_ESCAPE_CONFIG = Buffer.from('escape_config');
-const SEED_SMART_ACCOUNT = Buffer.from('smart_account');
-const SEED_EMERGENCY_EXIT = Buffer.from('emergency_exit');
-const SEED_PENDING_TRANSFER = Buffer.from('pending_transfer');
-const SEED_PENDING_OFFRAMP = Buffer.from('pending_offramp');
-
-const addressEncoder = getAddressEncoder();
-const addressDecoder = getAddressDecoder();
-
-export function addressBytes(value: Address): Uint8Array {
-  return new Uint8Array(addressEncoder.encode(value));
-}
-
-export function addressFromBytes(bytes: Uint8Array): Address {
-  return addressDecoder.decode(bytes);
-}
-
-function meta(accountAddress: Address, role: AccountRole): { address: Address; role: AccountRole } {
-  return { address: accountAddress, role };
-}
-
-function ix(
-  programAddress: Address,
-  accounts: Array<{ address: Address; role: AccountRole }>,
-  data: Uint8Array,
-): Instruction {
-  return { programAddress, accounts, data };
-}
-
-async function derivePda(programId: Address, seeds: Uint8Array[]): Promise<ProgramDerivedAddress> {
-  return getProgramDerivedAddress({ programAddress: programId, seeds });
-}
+} from './pending.js';
+export * from './pendingActivity.js';
+export * from './venues.js';
 
 export type SettingsSigner = {
   keyType: 'ed25519' | 'secp256r1' | `unknown-${number}`;
@@ -166,49 +67,6 @@ export type EscapeConfig = {
   pendingDestination: Address | null;
   pendingActivationTs: bigint;
 };
-
-export function writeU64Le(value: bigint): Buffer {
-  if (value < 0n || value > 0xffff_ffff_ffff_ffffn) {
-    throw new Error(`u64 out of range: ${value.toString()}`);
-  }
-  const buf = Buffer.alloc(8);
-  buf.writeBigUInt64LE(value);
-  return buf;
-}
-
-export function parseAmount(value: string | undefined): bigint {
-  if (!value || value === 'all') {
-    return 0n;
-  }
-  return BigInt(value);
-}
-
-export function assertValidAccountIndex(accountIndex: number, label = 'accountIndex'): number {
-  if (!Number.isInteger(accountIndex) || accountIndex < 0 || accountIndex > 255) {
-    throw new Error(`${label} must be an integer from 0 to 255.`);
-  }
-  return accountIndex;
-}
-
-export function parseAccountIndex(value: string): number {
-  const trimmed = value.trim();
-  if (!/^\d+$/.test(trimmed)) {
-    throw new Error('--account-index must be an integer from 0 to 255.');
-  }
-  return assertValidAccountIndex(Number(trimmed), '--account-index');
-}
-
-export function parseAccountIndices(value: string): number[] {
-  const parts = value.split(',').map((part) => part.trim());
-  if (parts.length === 0 || parts.some((part) => !/^\d+$/.test(part))) {
-    throw new Error('--account-indices must be a comma-separated list of integers from 0 to 255.');
-  }
-  const indices = parts.map((part) => Number(part));
-  if (indices.some((index) => !Number.isInteger(index) || index < 0 || index > 255)) {
-    throw new Error('--account-indices must be a comma-separated list of integers from 0 to 255.');
-  }
-  return indices;
-}
 
 export function parseSettingsHeader(data: Buffer): { compromiseLocked: boolean; eeConfigured: boolean } {
   if (data.length < SETTINGS_HEADER_LEN || data[0] !== SETTINGS_DISCRIMINATOR) {
@@ -254,306 +112,6 @@ export async function fetchOptionalEscapeConfig(
   };
 }
 
-export type PendingSendSummary = {
-  address: string;
-  nonce: string;
-  assetKind: 'sol' | 'token';
-  accountIndex: number;
-  recipientGrossAmount: string;
-  expectedRecipientNetAtInitiation: string;
-  platformFeeGrossAmount: string;
-  escrowTargetAmount: string;
-  actualSourceDebit: string;
-  createdAt: string;
-  executableAt: string;
-  mature: boolean;
-  secondsUntilMaturity: string;
-  destinationOwner: string;
-  mint: string;
-  tokenProgram: string;
-  sourceTokenAccount: string;
-  escrowTokenAccount: string;
-  feeRecipient: string;
-  rentRefundDestination: string;
-  risk: {
-    oracleValid: boolean;
-    oraclePrice: string;
-    oracleExponent: number;
-    oraclePublishTime: string;
-    oracleConfidence: string;
-    oracleLastRefreshSlot: string;
-    zeroFeeFallback: boolean;
-    expectedTransferFeeAtInitiation: boolean;
-    token2022OrIssuerControlled: boolean;
-  };
-};
-
-export type PendingOfframpSummary = {
-  address: string;
-  nonce: string;
-  assetKind: 'sol' | 'token';
-  accountIndex: number;
-  amount: string;
-  actualSourceDebit: string;
-  createdAt: string;
-  executableAt: string;
-  mature: boolean;
-  secondsUntilMaturity: string;
-  mint: string;
-  tokenProgram: string;
-  sourceTokenAccount: string;
-  escrowTokenAccount: string;
-  rentRefundDestination: string;
-  destination: null;
-  risk: {
-    destinationBoundOnlyAtCompletion: boolean;
-    token2022OrIssuerControlled: boolean;
-    sourceDebitExceedsEscrowAmount: boolean;
-  };
-};
-
-export type PendingEnumerationError = {
-  kind: 'send' | 'offramp';
-  address: string;
-  error: string;
-};
-
-export type EnumeratedPendingSend = {
-  address: Address;
-  account: ReturnType<typeof decodePendingTransfer>;
-  summary: PendingSendSummary;
-};
-
-export type EnumeratedPendingOfframp = {
-  address: Address;
-  account: ReturnType<typeof decodePendingOfframp>;
-  summary: PendingOfframpSummary;
-};
-
-function assetKindLabel(kind: PendingAssetKind): 'sol' | 'token' {
-  return kind === PendingAssetKind.Sol ? 'sol' : 'token';
-}
-
-function maturity(executableAt: bigint, nowUnixSeconds: bigint): {
-  mature: boolean;
-  secondsUntilMaturity: string;
-} {
-  const remaining = executableAt > nowUnixSeconds ? executableAt - nowUnixSeconds : 0n;
-  return { mature: remaining === 0n, secondsUntilMaturity: remaining.toString() };
-}
-
-export async function derivePendingTransfer(
-  settings: Address,
-  nonce: bigint,
-  programId: Address,
-): Promise<Address> {
-  return (await derivePendingTransferWithBump(settings, nonce, programId))[0];
-}
-
-async function derivePendingTransferWithBump(
-  settings: Address,
-  nonce: bigint,
-  programId: Address,
-): Promise<ProgramDerivedAddress> {
-  return derivePda(programId, [
-    SEED_PREFIX,
-    SEED_PENDING_TRANSFER,
-    addressBytes(settings),
-    writeU64Le(nonce),
-  ]);
-}
-
-export async function derivePendingOfframp(
-  settings: Address,
-  nonce: bigint,
-  programId: Address,
-): Promise<Address> {
-  return (await derivePendingOfframpWithBump(settings, nonce, programId))[0];
-}
-
-async function derivePendingOfframpWithBump(
-  settings: Address,
-  nonce: bigint,
-  programId: Address,
-): Promise<ProgramDerivedAddress> {
-  return derivePda(programId, [
-    SEED_PREFIX,
-    SEED_PENDING_OFFRAMP,
-    addressBytes(settings),
-    writeU64Le(nonce),
-  ]);
-}
-
-export async function enumeratePendingActivity(
-  connection: Pick<ExitRpc, 'getProgramAccounts'>,
-  programId: Address,
-  settings: Address,
-  nowUnixSeconds = BigInt(Math.floor(Date.now() / 1000)),
-): Promise<{
-  sends: EnumeratedPendingSend[];
-  offramps: EnumeratedPendingOfframp[];
-  errors: PendingEnumerationError[];
-}> {
-  const [sendAccounts, offrampAccounts] = await Promise.all([
-    connection.getProgramAccounts(programId, {
-      filters: [
-        { dataSize: PENDING_TRANSFER_ACCOUNT_SIZE },
-        { memcmp: { offset: 0, bytes: PENDING_TRANSFER_DISCRIMINATOR_B58 } },
-        { memcmp: { offset: PENDING_TRANSFER_SETTINGS_OFFSET, bytes: settings } },
-      ],
-    }),
-    connection.getProgramAccounts(programId, {
-      filters: [
-        { dataSize: PENDING_OFFRAMP_ACCOUNT_SIZE },
-        { memcmp: { offset: 0, bytes: PENDING_OFFRAMP_DISCRIMINATOR_B58 } },
-        { memcmp: { offset: PENDING_OFFRAMP_SETTINGS_OFFSET, bytes: settings } },
-      ],
-    }),
-  ]);
-
-  const settingsBase58 = settings;
-  const errors: PendingEnumerationError[] = [];
-  const sends: EnumeratedPendingSend[] = [];
-  for (const { pubkey, account } of sendAccounts) {
-    try {
-      const data = Buffer.from(account.data);
-      if (data.length !== PENDING_TRANSFER_ACCOUNT_SIZE
-        || data[0] !== PENDING_TRANSFER_ACCOUNT_DISCRIMINATOR) {
-        throw new Error(`unexpected PendingTransfer layout (${data.length} bytes)`);
-      }
-      const decoded = decodePendingTransfer(data);
-      if (decoded.settings !== settingsBase58) {
-        throw new Error(`settings binding mismatch: ${decoded.settings}`);
-      }
-      if (decoded.version !== 1 || decoded.status !== 0) {
-        throw new Error(`unsupported PendingTransfer version/status ${decoded.version}/${decoded.status}`);
-      }
-      const [expected, bump] = await derivePendingTransferWithBump(settings, decoded.nonce, programId);
-      if (expected !== pubkey || decoded.bump !== bump) {
-        throw new Error(`non-canonical PDA; expected ${expected}`);
-      }
-      if (decoded.recipientGrossAmount === 0n
-        || decoded.escrowTargetAmount
-          !== decoded.recipientGrossAmount + decoded.platformFeeGrossAmount
-        || decoded.actualSourceDebit < decoded.escrowTargetAmount) {
-        throw new Error('invalid PendingTransfer amount invariants');
-      }
-      const timing = maturity(decoded.executableAt, nowUnixSeconds);
-      sends.push({
-        address: pubkey,
-        account: decoded,
-        summary: {
-          address: pubkey,
-          nonce: decoded.nonce.toString(),
-          assetKind: assetKindLabel(decoded.assetKind),
-          accountIndex: decoded.accountIndex,
-          recipientGrossAmount: decoded.recipientGrossAmount.toString(),
-          expectedRecipientNetAtInitiation: decoded.expectedRecipientNetAtInitiation.toString(),
-          platformFeeGrossAmount: decoded.platformFeeGrossAmount.toString(),
-          escrowTargetAmount: decoded.escrowTargetAmount.toString(),
-          actualSourceDebit: decoded.actualSourceDebit.toString(),
-          createdAt: decoded.createdAt.toString(),
-          executableAt: decoded.executableAt.toString(),
-          ...timing,
-          destinationOwner: decoded.destinationOwner,
-          mint: decoded.mint,
-          tokenProgram: decoded.tokenProgram,
-          sourceTokenAccount: decoded.sourceTokenAccount,
-          escrowTokenAccount: decoded.escrowTokenAccount,
-          feeRecipient: decoded.feeRecipient,
-          rentRefundDestination: decoded.rentRefundDestination,
-          risk: {
-            oracleValid: decoded.oracleValid,
-            oraclePrice: decoded.oraclePrice.toString(),
-            oracleExponent: decoded.oracleExponent,
-            oraclePublishTime: decoded.oraclePublishTime.toString(),
-            oracleConfidence: decoded.oracleConfidence.toString(),
-            oracleLastRefreshSlot: decoded.oracleLastRefreshSlot.toString(),
-            zeroFeeFallback: decoded.platformFeeGrossAmount === 0n,
-            expectedTransferFeeAtInitiation:
-              decoded.expectedRecipientNetAtInitiation < decoded.recipientGrossAmount,
-            token2022OrIssuerControlled:
-              decoded.assetKind === PendingAssetKind.Token
-              && decoded.tokenProgram !== TOKEN_PROGRAM_ID,
-          },
-        },
-      });
-    } catch (error) {
-      errors.push({
-        kind: 'send',
-        address: pubkey,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-
-  const offramps: EnumeratedPendingOfframp[] = [];
-  for (const { pubkey, account } of offrampAccounts) {
-    try {
-      const data = Buffer.from(account.data);
-      if (data.length !== PENDING_OFFRAMP_ACCOUNT_SIZE
-        || data[0] !== PENDING_OFFRAMP_ACCOUNT_DISCRIMINATOR) {
-        throw new Error(`unexpected PendingOfframp layout (${data.length} bytes)`);
-      }
-      const decoded = decodePendingOfframp(data);
-      if (decoded.settings !== settingsBase58) {
-        throw new Error(`settings binding mismatch: ${decoded.settings}`);
-      }
-      if (decoded.version !== 1 || decoded.status !== 0) {
-        throw new Error(`unsupported PendingOfframp version/status ${decoded.version}/${decoded.status}`);
-      }
-      const [expected, bump] = await derivePendingOfframpWithBump(settings, decoded.nonce, programId);
-      if (expected !== pubkey || decoded.bump !== bump) {
-        throw new Error(`non-canonical PDA; expected ${expected}`);
-      }
-      if (
-        decoded.amount === 0n
-        || decoded.escrowTargetAmount !== decoded.amount + decoded.platformFeeGrossAmount
-        || decoded.actualSourceDebit < decoded.escrowTargetAmount
-      ) {
-        throw new Error('invalid PendingOfframp amount invariants');
-      }
-      const timing = maturity(decoded.executableAt, nowUnixSeconds);
-      offramps.push({
-        address: pubkey,
-        account: decoded,
-        summary: {
-          address: pubkey,
-          nonce: decoded.nonce.toString(),
-          assetKind: assetKindLabel(decoded.assetKind),
-          accountIndex: decoded.accountIndex,
-          amount: decoded.amount.toString(),
-          actualSourceDebit: decoded.actualSourceDebit.toString(),
-          createdAt: decoded.createdAt.toString(),
-          executableAt: decoded.executableAt.toString(),
-          ...timing,
-          mint: decoded.mint,
-          tokenProgram: decoded.tokenProgram,
-          sourceTokenAccount: decoded.sourceTokenAccount,
-          escrowTokenAccount: decoded.escrowTokenAccount,
-          rentRefundDestination: decoded.rentRefundDestination,
-          destination: null,
-          risk: {
-            destinationBoundOnlyAtCompletion: true,
-            token2022OrIssuerControlled:
-              decoded.assetKind === PendingAssetKind.Token
-              && decoded.tokenProgram !== TOKEN_PROGRAM_ID,
-            sourceDebitExceedsEscrowAmount: decoded.actualSourceDebit > decoded.amount,
-          },
-        },
-      });
-    } catch (error) {
-      errors.push({
-        kind: 'offramp',
-        address: pubkey,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-
-  return { sends, offramps, errors };
-}
-
 export function buildSetCompromiseLockInstruction(params: {
   programId: Address;
   settings: Address;
@@ -591,141 +149,6 @@ export function buildCancelEscapeDestinationInstruction(params: {
     ],
     Buffer.from([DISCRIMINATOR_CANCEL_ESCAPE_DESTINATION]),
   );
-}
-
-/** `[disc][nonce u64]`. A cancel refunds the whole network-fee reserve. */
-function cancelData(discriminator: number, nonce: bigint): Buffer {
-  return Buffer.concat([Buffer.from([discriminator]), writeU64Le(nonce)]);
-}
-
-export function buildCancelSendInstruction(params: {
-  programId: Address;
-  settings: Address;
-  smartAccount: Address;
-  payer: Address;
-  signer: Address;
-  pendingTransfer: Address;
-  rentDestination: Address;
-  sourceToken: Address;
-  escrowToken: Address;
-  mint: Address;
-  tokenProgram: Address;
-  nonce: bigint;
-  assetKind: PendingAssetKind;
-}): Instruction {
-  const mintKey = params.assetKind === PendingAssetKind.Token
-    ? meta(params.mint, AccountRole.WRITABLE)
-    : meta(SYSTEM_PROGRAM_ADDRESS, AccountRole.READONLY);
-  return ix(
-    params.programId,
-    [
-      meta(params.payer, AccountRole.WRITABLE_SIGNER),
-      meta(params.settings, AccountRole.WRITABLE),
-      meta(params.smartAccount, AccountRole.WRITABLE),
-      meta(params.signer, AccountRole.READONLY_SIGNER),
-      meta(params.pendingTransfer, AccountRole.WRITABLE),
-      meta(params.rentDestination, AccountRole.WRITABLE),
-      meta(params.sourceToken, AccountRole.WRITABLE),
-      meta(params.escrowToken, AccountRole.WRITABLE),
-      mintKey,
-      meta(
-        params.assetKind === PendingAssetKind.Token ? params.tokenProgram : SYSTEM_PROGRAM_ADDRESS,
-        AccountRole.READONLY,
-      ),
-      meta(SYSTEM_PROGRAM_ADDRESS, AccountRole.READONLY),
-    ],
-    cancelData(DISCRIMINATOR_CANCEL_SEND, params.nonce),
-  );
-}
-
-export function buildCancelOfframpInstruction(params: {
-  programId: Address;
-  settings: Address;
-  smartAccount: Address;
-  payer: Address;
-  signer: Address;
-  pendingOfframp: Address;
-  rentDestination: Address;
-  sourceToken: Address;
-  escrowToken: Address;
-  mint: Address;
-  tokenProgram: Address;
-  nonce: bigint;
-  assetKind: PendingAssetKind;
-}): Instruction {
-  const mintKey = params.assetKind === PendingAssetKind.Token
-    ? meta(params.mint, AccountRole.WRITABLE)
-    : meta(SYSTEM_PROGRAM_ADDRESS, AccountRole.READONLY);
-  return ix(
-    params.programId,
-    [
-      meta(params.payer, AccountRole.WRITABLE_SIGNER),
-      meta(params.settings, AccountRole.WRITABLE),
-      meta(params.smartAccount, AccountRole.WRITABLE),
-      meta(params.signer, AccountRole.READONLY_SIGNER),
-      meta(params.pendingOfframp, AccountRole.WRITABLE),
-      meta(params.rentDestination, AccountRole.WRITABLE),
-      meta(params.sourceToken, AccountRole.WRITABLE),
-      meta(params.escrowToken, AccountRole.WRITABLE),
-      mintKey,
-      meta(
-        params.assetKind === PendingAssetKind.Token ? params.tokenProgram : SYSTEM_PROGRAM_ADDRESS,
-        AccountRole.READONLY,
-      ),
-      meta(SYSTEM_PROGRAM_ADDRESS, AccountRole.READONLY),
-    ],
-    cancelData(DISCRIMINATOR_CANCEL_OFFRAMP, params.nonce),
-  );
-}
-
-export type PendingCancelKind = 'send' | 'offramp';
-
-export const PENDING_CANCEL_LABEL: Record<PendingCancelKind, 'PendingTransfer' | 'PendingOfframp'> = {
-  send: 'PendingTransfer',
-  offramp: 'PendingOfframp',
-};
-
-/**
- * Cancel instruction for a decoded pending record of either kind. SOL pendings
- * store `Address::default()` (the system program) in every token slot and the
- * program requires system placeholders there, so those slots are forced to the
- * system program regardless of what the account holds.
- */
-export function buildCancelPendingInstruction(params: {
-  kind: PendingCancelKind;
-  programId: Address;
-  settings: Address;
-  smartAccount: Address;
-  payer: Address;
-  signer: Address;
-  pending: Address;
-  account: Pick<
-    PendingTransferAccount,
-    | 'assetKind'
-    | 'nonce'
-    | 'rentRefundDestination'
-    | 'sourceTokenAccount'
-    | 'escrowTokenAccount'
-    | 'mint'
-    | 'tokenProgram'
-  >;
-}): Instruction {
-  const { kind, pending, account, ...shared } = params;
-  const isSol = account.assetKind === PendingAssetKind.Sol;
-  const tokenSlot = (value: Address): Address => (isSol ? SYSTEM_PROGRAM_ADDRESS : value);
-  const common = {
-    ...shared,
-    rentDestination: account.rentRefundDestination,
-    sourceToken: tokenSlot(account.sourceTokenAccount),
-    escrowToken: tokenSlot(account.escrowTokenAccount),
-    mint: tokenSlot(account.mint),
-    tokenProgram: tokenSlot(account.tokenProgram),
-    nonce: account.nonce,
-    assetKind: account.assetKind,
-  };
-  return kind === 'send'
-    ? buildCancelSendInstruction({ ...common, pendingTransfer: pending })
-    : buildCancelOfframpInstruction({ ...common, pendingOfframp: pending });
 }
 
 export function parseSettings(data: Buffer): SettingsSigner[] {
@@ -1013,106 +436,4 @@ export function buildExecuteEscapeTokenInstruction(params: {
       writeU64Le(params.amount),
     ]),
   );
-}
-
-export interface DiscoveredKaminoObligation {
-  marketName: string;
-  market: Address;
-  obligation: Address;
-}
-
-export async function deriveKaminoObligation(owner: Address, market: Address): Promise<Address> {
-  const zero = new Uint8Array(32);
-  const [pda] = await getProgramDerivedAddress({
-    programAddress: KLEND_PROGRAM_ID,
-    seeds: [
-      new Uint8Array([0]),
-      new Uint8Array([0]),
-      addressBytes(owner),
-      addressBytes(market),
-      zero,
-      zero,
-    ],
-  });
-  return pda;
-}
-
-export async function discoverKaminoObligations(
-  rpc: Pick<ExitRpc, 'getAccountInfo'>,
-  smartAccount: Address,
-): Promise<DiscoveredKaminoObligation[]> {
-  const found: DiscoveredKaminoObligation[] = [];
-  for (const listing of KAMINO_LEND_MARKETS) {
-    const obligation = await deriveKaminoObligation(smartAccount, listing.market);
-    const info = await rpc.getAccountInfo(obligation);
-    if (info && info.data.length > 0) {
-      found.push({
-        marketName: listing.name,
-        market: listing.market,
-        obligation,
-      });
-    }
-  }
-  return found;
-}
-
-export interface DiscoveredKaminoVaultFarm {
-  vaultName: string;
-  vault: Address;
-  farm: Address;
-  userState: Address;
-}
-
-export async function deriveKaminoFarmUserState(farm: Address, owner: Address): Promise<Address> {
-  const [pda] = await getProgramDerivedAddress({
-    programAddress: KFARMS_PROGRAM_ID,
-    seeds: [new Uint8Array(Buffer.from('user')), addressBytes(farm), addressBytes(owner)],
-  });
-  return pda;
-}
-
-export async function discoverKaminoVaultFarms(
-  rpc: Pick<ExitRpc, 'getAccountInfo'>,
-  smartAccount: Address,
-): Promise<DiscoveredKaminoVaultFarm[]> {
-  const found: DiscoveredKaminoVaultFarm[] = [];
-  for (const listing of KAMINO_EARN_VAULT_FARMS) {
-    const userState = await deriveKaminoFarmUserState(listing.farm, smartAccount);
-    const info = await rpc.getAccountInfo(userState);
-    if (info && info.data.length > 0) {
-      found.push({
-        vaultName: listing.name,
-        vault: listing.vault,
-        farm: listing.farm,
-        userState,
-      });
-    }
-  }
-  return found;
-}
-
-export function describeStrandedVenues(params: {
-  hasPhoenix: boolean;
-  kaminoObligations: readonly DiscoveredKaminoObligation[];
-  kaminoVaultFarms?: readonly DiscoveredKaminoVaultFarm[];
-}): string | null {
-  const notes: string[] = [];
-  if (params.hasPhoenix) {
-    notes.push(
-      'Phoenix collateral stays in the trader account. This CLI sweeps the wallet, not an open perps position.',
-    );
-  }
-  if (params.kaminoObligations.length > 0) {
-    const markets = params.kaminoObligations.map((o) => o.marketName).join(', ');
-    notes.push(
-      `Kamino Lend obligation(s) found (${markets}) and left in place. This CLI sweeps wallet balances, not Kamino positions.`,
-    );
-  }
-  if (params.kaminoVaultFarms && params.kaminoVaultFarms.length > 0) {
-    const vaults = params.kaminoVaultFarms.map((v) => v.vaultName).join(', ');
-    notes.push(
-      `Kamino Earn vault farm stake(s) found (${vaults}) and left in place. This CLI sweeps wallet balances, not staked Kamino Earn shares.`,
-    );
-  }
-  return notes.length > 0 ? notes.join(' ') : null;
 }
