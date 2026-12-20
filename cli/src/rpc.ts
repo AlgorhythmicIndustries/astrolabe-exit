@@ -49,6 +49,14 @@ function decodeBase64Account(data: unknown): Uint8Array {
   throw new Error('Unsupported account data encoding.');
 }
 
+/**
+ * Unified commitment for all exit-CLI reads, blockhash fetches, preflight
+ * simulations, and confirmation checks. Must match `confirmSignature`'s
+ * `'confirmed'` return threshold so follow-up reads never observe stale
+ * `'finalized'` state (~13 s behind on mainnet).
+ */
+export const EXIT_RPC_COMMITMENT = 'confirmed' as const;
+
 export function createExitRpc(rpcUrl: string): {
   rpc: Rpc<SolanaRpcApi>;
   exitRpc: ExitRpc;
@@ -56,7 +64,9 @@ export function createExitRpc(rpcUrl: string): {
   const rpc = createSolanaRpc(rpcUrl);
   const exitRpc: ExitRpc = {
     async getAccountInfo(account) {
-      const { value } = await rpc.getAccountInfo(account, { encoding: 'base64' }).send();
+      const { value } = await rpc
+        .getAccountInfo(account, { encoding: 'base64', commitment: EXIT_RPC_COMMITMENT })
+        .send();
       if (!value) return null;
       return {
         data: decodeBase64Account(value.data),
@@ -67,6 +77,7 @@ export function createExitRpc(rpcUrl: string): {
     async getProgramAccounts(programId, config) {
       const accounts = await rpc.getProgramAccounts(programId, {
         encoding: 'base64',
+        commitment: EXIT_RPC_COMMITMENT,
         filters: config.filters.map((filter) =>
           'dataSize' in filter
             ? { dataSize: BigInt(filter.dataSize) }
@@ -92,7 +103,7 @@ export function createExitRpc(rpcUrl: string): {
       const { value } = await rpc.getTokenAccountsByOwner(
         owner,
         { programId: filter.programId },
-        { encoding: 'base64' },
+        { encoding: 'base64', commitment: EXIT_RPC_COMMITMENT },
       ).send();
       return (value ?? []).map((entry) => ({
         pubkey: address(entry.pubkey),
@@ -104,7 +115,9 @@ export function createExitRpc(rpcUrl: string): {
       }));
     },
     async getMinimumBalanceForRentExemption(size) {
-      return rpc.getMinimumBalanceForRentExemption(BigInt(size)).send();
+      return rpc
+        .getMinimumBalanceForRentExemption(BigInt(size), { commitment: EXIT_RPC_COMMITMENT })
+        .send();
     },
   };
   return { rpc, exitRpc };
@@ -124,7 +137,7 @@ export async function confirmSignature(
     if (status?.confirmationStatus === 'confirmed' || status?.confirmationStatus === 'finalized') {
       return;
     }
-    const height = await rpc.getBlockHeight().send();
+    const height = await rpc.getBlockHeight({ commitment: EXIT_RPC_COMMITMENT }).send();
     if (height > lastValidBlockHeight) {
       throw new Error('Transaction failed: blockhash expired before confirmation.');
     }
@@ -141,7 +154,9 @@ export async function signInstructions(params: {
   signed: Awaited<ReturnType<typeof signTransactionMessageWithSigners>>;
   lastValidBlockHeight: bigint;
 }> {
-  const { value: latestBlockhash } = await params.rpc.getLatestBlockhash().send();
+  const { value: latestBlockhash } = await params.rpc
+    .getLatestBlockhash({ commitment: EXIT_RPC_COMMITMENT })
+    .send();
   const message = pipe(
     createTransactionMessage({ version: 0 }),
     (tx) => setTransactionMessageFeePayerSigner(params.feePayer, tx),
@@ -164,6 +179,7 @@ export async function sendAndConfirmInstructions(params: {
   const { signed, lastValidBlockHeight } = await signInstructions(params);
   const signature = await params.rpc.sendTransaction(getBase64EncodedWireTransaction(signed), {
     encoding: 'base64',
+    preflightCommitment: EXIT_RPC_COMMITMENT,
   }).send();
   await confirmSignature(params.rpc, signature, lastValidBlockHeight);
   return signature;
