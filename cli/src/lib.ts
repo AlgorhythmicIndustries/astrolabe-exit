@@ -66,6 +66,7 @@ export const RENT_SYSVAR_ADDRESS = address('SysvarRent11111111111111111111111111
 export const WRAPPED_SOL_MINT = address('So11111111111111111111111111111111111111112');
 export const PHOENIX_PROGRAM_ID = address('EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih');
 export const KLEND_PROGRAM_ID = address('KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD');
+export const KFARMS_PROGRAM_ID = address('FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr');
 export const KAMINO_LEND_MARKETS: readonly { name: string; market: Address }[] = [
   { name: 'Main Market', market: address('7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF') },
   { name: 'JLP Market', market: address('DxXdAyU3kCjnyggvHmY5nAwg5cRbbmdyX3npfDMjjMek') },
@@ -73,6 +74,47 @@ export const KAMINO_LEND_MARKETS: readonly { name: string; market: Address }[] =
   { name: 'Huma Market', market: address('52FSGeeokLpgvgAMdqxyt5Hoc2TbUYj5b8yxrEdZ37Vf') },
   { name: 'OnRe Market', market: address('47tfyEG9SsdEnUm9cw5kY9BXngQGqu3LBoop9j5uTAv8') },
   { name: 'Figure Market', market: address('CqAoLuqWtavaVE8deBjMKe8ZfSt9ghR6Vb8nfsyabyHA') },
+];
+export const KAMINO_EARN_VAULT_FARMS: readonly {
+  name: string;
+  vault: Address;
+  farm: Address;
+}[] = [
+  {
+    name: 'Steakhouse USDC',
+    vault: address('HDsayqAsDWy3QvANGqh2yNraqcD8Fnjgh73Mhb3WRS5E'),
+    farm: address('9FVjHqduhDPMVqvu3cXiEBjU6nvxvGdCCLRwd9WpVRZj'),
+  },
+  {
+    name: 'Steakhouse High Yield USDC',
+    vault: address('BEEfo7xwgK2ZP13Pxo7qqTPzAteKJmXjVWtMWcXSvbn2'),
+    farm: address('AfHyEfJxNsFoqzcaczHhyxz6Hbmpjh7Qpk71SLD753Ny'),
+  },
+  {
+    name: 'RWA USDC',
+    vault: address('DWSXb18xZApz29vnQpgR2m6MynCT7PznaXt7Ut7M7KaP'),
+    farm: address('ArwyAHmnFmbKbUxC2fnK5VUEpspHrnoFtJ22bvEyriKk'),
+  },
+  {
+    name: 'Allez USDC',
+    vault: address('A1USdzqDHmw5oz97AkqAGLxEQZfFjASZFuy4T6Qdvnpo'),
+    farm: address('CFeJb2yzZJBuqLyZuXMfv1CRUpif7E8HgfwXqHD7Ubea'),
+  },
+  {
+    name: 'USDC Prime',
+    vault: address('9E69U4GzWhryRaPe8DYpco6Z9vTZY6gg8w6W2QsBACEj'),
+    farm: address('6XmZCys8MMyMZuUGcMJGSDjXRfTxHNkK6xHNn9RmwJK8'),
+  },
+  {
+    name: 'Solana Mobile USDC Earn',
+    vault: address('3SMNuqK7m13KorY9gX8DzjQAVXGbhgRVni65Pk6LTBgC'),
+    farm: address('GXMTWzXiPnpt1TAR7R7dXAkFjH53HMmZkD8A8EeuXkbt'),
+  },
+  {
+    name: 'Galaxy USDT',
+    vault: address('FPQNECVaw9qCHTJ7JRQXQUV94YffmhX3he5khUgx4m3j'),
+    farm: address('2CrFm3WpRvsdDx3T8G3BNct9KSncRzutkucZSv9mHEWQ'),
+  },
 ];
 export const DISCRIMINATOR_EXECUTE_ESCAPE_TOKEN = 26;
 export const DISCRIMINATOR_EXECUTE_ESCAPE_SOL = 27;
@@ -1014,9 +1056,45 @@ export async function discoverKaminoObligations(
   return found;
 }
 
+export interface DiscoveredKaminoVaultFarm {
+  vaultName: string;
+  vault: Address;
+  farm: Address;
+  userState: Address;
+}
+
+export async function deriveKaminoFarmUserState(farm: Address, owner: Address): Promise<Address> {
+  const [pda] = await getProgramDerivedAddress({
+    programAddress: KFARMS_PROGRAM_ID,
+    seeds: [new Uint8Array(Buffer.from('user')), addressBytes(farm), addressBytes(owner)],
+  });
+  return pda;
+}
+
+export async function discoverKaminoVaultFarms(
+  rpc: Pick<ExitRpc, 'getAccountInfo'>,
+  smartAccount: Address,
+): Promise<DiscoveredKaminoVaultFarm[]> {
+  const found: DiscoveredKaminoVaultFarm[] = [];
+  for (const listing of KAMINO_EARN_VAULT_FARMS) {
+    const userState = await deriveKaminoFarmUserState(listing.farm, smartAccount);
+    const info = await rpc.getAccountInfo(userState);
+    if (info && info.data.length > 0) {
+      found.push({
+        vaultName: listing.name,
+        vault: listing.vault,
+        farm: listing.farm,
+        userState,
+      });
+    }
+  }
+  return found;
+}
+
 export function describeStrandedVenues(params: {
   hasPhoenix: boolean;
   kaminoObligations: readonly DiscoveredKaminoObligation[];
+  kaminoVaultFarms?: readonly DiscoveredKaminoVaultFarm[];
 }): string | null {
   const notes: string[] = [];
   if (params.hasPhoenix) {
@@ -1028,6 +1106,12 @@ export function describeStrandedVenues(params: {
     const markets = params.kaminoObligations.map((o) => o.marketName).join(', ');
     notes.push(
       `Kamino Lend obligation(s) found (${markets}) and left in place. This CLI sweeps wallet balances, not Kamino positions.`,
+    );
+  }
+  if (params.kaminoVaultFarms && params.kaminoVaultFarms.length > 0) {
+    const vaults = params.kaminoVaultFarms.map((v) => v.vaultName).join(', ');
+    notes.push(
+      `Kamino Earn vault farm stake(s) found (${vaults}) and left in place. This CLI sweeps wallet balances, not staked Kamino Earn shares.`,
     );
   }
   return notes.length > 0 ? notes.join(' ') : null;

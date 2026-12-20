@@ -39,6 +39,7 @@ import {
   decodePendingOfframp,
   decodePendingTransfer,
   discoverKaminoObligations,
+  discoverKaminoVaultFarms,
   enumeratePendingActivity,
   fetchOptionalEscapeConfig,
   fetchSettings,
@@ -300,9 +301,10 @@ program
         new Uint8Array([0, 0]),
       ],
     });
-    const [phoenix, kaminoObligations] = await Promise.all([
+    const [phoenix, kaminoObligations, kaminoVaultFarms] = await Promise.all([
       exitRpc.getAccountInfo(phoenixTrader),
       discoverKaminoObligations(exitRpc, smartAccount),
+      discoverKaminoVaultFarms(exitRpc, smartAccount),
     ]);
     let active: Address | null = null;
     if (config) {
@@ -329,9 +331,11 @@ program
       tokens,
       phoenixTrader: phoenix ? phoenixTrader : null,
       kaminoObligations,
+      kaminoVaultFarms,
       stranded: describeStrandedVenues({
         hasPhoenix: Boolean(phoenix),
         kaminoObligations,
+        kaminoVaultFarms,
       }),
     }, null, 2));
   });

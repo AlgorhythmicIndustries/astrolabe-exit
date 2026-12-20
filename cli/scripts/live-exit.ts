@@ -23,7 +23,12 @@ import { fundTokenAccount } from '../../astrolabe-program-v2/sdk/tests/helpers/s
 import { getAddSignerAsAuthorityInstruction } from '../../astrolabe-program-v2/sdk/src/generated/instructions/addSignerAsAuthority.js';
 import { patchInstructionData } from '../../astrolabe-program-v2/sdk/src/instructionPatch.js';
 import { withProgramAddress } from '../../astrolabe-program-v2/sdk/src/programAddress.js';
-import { deriveAssociatedTokenAddress, deriveEscapeConfig, deriveSmartAccount } from '../src/lib.js';
+import {
+  LOCALNET_PROGRAM_ID,
+  deriveAssociatedTokenAddress,
+  deriveEscapeConfig,
+  deriveSmartAccount,
+} from '../src/lib.js';
 
 const RPC = 'http://127.0.0.1:8899';
 const USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v' as Address;
@@ -33,10 +38,14 @@ const SYSTEM = '11111111111111111111111111111111' as Address;
 const HERE = new URL('..', import.meta.url).pathname;
 
 function cli(args: string[]): string {
-  const result = spawnSync('npx', ['tsx', 'src/index.ts', '--rpc', RPC, ...args], {
-    cwd: HERE,
-    encoding: 'utf8',
-  });
+  const result = spawnSync(
+    'npx',
+    ['tsx', 'src/index.ts', '--rpc', RPC, '--program-id', LOCALNET_PROGRAM_ID, ...args],
+    {
+      cwd: HERE,
+      encoding: 'utf8',
+    },
+  );
   const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
   if (result.status !== 0) {
     throw new Error(`CLI failed (${args[0]}):\n${output}`);
@@ -132,11 +141,7 @@ async function runEd25519(): Promise<Record<string, string>> {
   const destination = await writeKeypair(destinationPath);
   await airdrop(escapeSigner, 2);
   const { settingsAddress } = await createEd25519SmartAccount();
-  const [smartAccount] = await deriveSmartAccount(
-    settingsAddress,
-    0,
-    '7v2QZzbXYTw7Qv1UJN1KaMgPhdP6Y9x9WvczYV21a47o' as Address,
-  );
+  const [smartAccount] = await deriveSmartAccount(settingsAddress, 0, LOCALNET_PROGRAM_ID);
   await addEscapeSigner(settingsAddress, escapeSigner);
   cli([
     'configure-destination',
@@ -145,10 +150,7 @@ async function runEd25519(): Promise<Record<string, string>> {
     '--admin-signer', `${process.env.HOME}/.config/solana/id.json`,
     '--fee-payer', `${process.env.HOME}/.config/solana/id.json`,
   ]);
-  const escapeConfig = await deriveEscapeConfig(
-    settingsAddress,
-    '7v2QZzbXYTw7Qv1UJN1KaMgPhdP6Y9x9WvczYV21a47o' as Address,
-  );
+  const escapeConfig = await deriveEscapeConfig(settingsAddress, LOCALNET_PROGRAM_ID);
   await warpEscapeActivationToPast(escapeConfig);
   await airdrop(smartAccount, 1);
   await fundTokenAccount(smartAccount, USDC, 5_000_000n);
@@ -201,7 +203,7 @@ async function runEd25519(): Promise<Record<string, string>> {
 }
 
 async function main(): Promise<void> {
-  process.env.ASTROLABE_PROGRAM_ID = '7v2QZzbXYTw7Qv1UJN1KaMgPhdP6Y9x9WvczYV21a47o';
+  process.env.ASTROLABE_PROGRAM_ID = LOCALNET_PROGRAM_ID;
   console.log(JSON.stringify(await runEd25519(), null, 2));
 }
 

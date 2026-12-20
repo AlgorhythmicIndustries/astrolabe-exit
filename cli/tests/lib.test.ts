@@ -947,3 +947,53 @@ describe('D230: EscapeConfig decoupling and --account-index validation', () => {
     ).toThrow(/accountIndex/);
   });
 });
+
+describe('D231: Kamino Earn vault farm discovery parity', () => {
+  it('matches EE_GUARD_KAMINO_VAULT_FARMS and derives identical farm user-state PDAs as the SDK', async () => {
+    const sdk = await import('@astrolabe/program-v2-sdk');
+    const localLib = await import('../src/lib.js');
+    const smartAccount = testAddress(91);
+
+    expect(
+      localLib.KAMINO_EARN_VAULT_FARMS.map(({ vault, farm }) => ({ vault, farm })),
+    ).toEqual(
+      sdk.EE_GUARD_KAMINO_VAULT_FARMS.map(({ vault, farm }) => ({ vault, farm })),
+    );
+
+    for (const listing of localLib.KAMINO_EARN_VAULT_FARMS) {
+      const localPda = await localLib.deriveKaminoFarmUserState(listing.farm, smartAccount);
+      const sdkPda = await sdk.deriveKaminoFarmUserState(listing.farm as never, smartAccount);
+      expect(localPda).toBe(sdkPda);
+    }
+  });
+
+  it('reports discovered Kamino Earn vault farm stakes in stranded guidance', async () => {
+    const localLib = await import('../src/lib.js');
+    const smartAccount = testAddress(92);
+    const steakhouse = localLib.KAMINO_EARN_VAULT_FARMS[0];
+    const userState = await localLib.deriveKaminoFarmUserState(steakhouse.farm, smartAccount);
+
+    const found = await localLib.discoverKaminoVaultFarms(
+      {
+        getAccountInfo: async (target) =>
+          target === userState ? { lamports: 2_000_000n, data: new Uint8Array([1, 2, 3]) } : null,
+      },
+      smartAccount,
+    );
+    expect(found).toEqual([
+      {
+        vaultName: steakhouse.name,
+        vault: steakhouse.vault,
+        farm: steakhouse.farm,
+        userState,
+      },
+    ]);
+    expect(
+      localLib.describeStrandedVenues({
+        hasPhoenix: false,
+        kaminoObligations: [],
+        kaminoVaultFarms: found,
+      }),
+    ).toContain(steakhouse.name);
+  });
+});
