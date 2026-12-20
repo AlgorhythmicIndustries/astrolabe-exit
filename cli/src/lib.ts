@@ -141,8 +141,27 @@ export function parseAmount(value: string | undefined): bigint {
   return BigInt(value);
 }
 
+export function assertValidAccountIndex(accountIndex: number, label = 'accountIndex'): number {
+  if (!Number.isInteger(accountIndex) || accountIndex < 0 || accountIndex > 255) {
+    throw new Error(`${label} must be an integer from 0 to 255.`);
+  }
+  return accountIndex;
+}
+
+export function parseAccountIndex(value: string): number {
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error('--account-index must be an integer from 0 to 255.');
+  }
+  return assertValidAccountIndex(Number(trimmed), '--account-index');
+}
+
 export function parseAccountIndices(value: string): number[] {
-  const indices = value.split(',').map((part) => Number(part.trim()));
+  const parts = value.split(',').map((part) => part.trim());
+  if (parts.length === 0 || parts.some((part) => !/^\d+$/.test(part))) {
+    throw new Error('--account-indices must be a comma-separated list of integers from 0 to 255.');
+  }
+  const indices = parts.map((part) => Number(part));
   if (indices.some((index) => !Number.isInteger(index) || index < 0 || index > 255)) {
     throw new Error('--account-indices must be a comma-separated list of integers from 0 to 255.');
   }
@@ -156,6 +175,40 @@ export function parseSettingsHeader(data: Buffer): { compromiseLocked: boolean; 
   return {
     eeConfigured: data[4] !== 0,
     compromiseLocked: data[SETTINGS_COMPROMISE_LOCK_OFFSET] !== 0,
+  };
+}
+
+export async function fetchSettings(
+  connection: Pick<ExitRpc, 'getAccountInfo'>,
+  settings: Address,
+): Promise<{
+  signers: SettingsSigner[];
+  header: { compromiseLocked: boolean; eeConfigured: boolean };
+}> {
+  const settingsAccount = await connection.getAccountInfo(settings);
+  if (!settingsAccount) {
+    throw new Error(`Settings account not found: ${settings}`);
+  }
+  const raw = Buffer.from(settingsAccount.data);
+  return {
+    signers: parseSettings(raw),
+    header: parseSettingsHeader(raw),
+  };
+}
+
+export async function fetchOptionalEscapeConfig(
+  connection: Pick<ExitRpc, 'getAccountInfo'>,
+  settings: Address,
+  programId: Address,
+): Promise<{
+  escapeConfig: Address;
+  config: EscapeConfig | null;
+}> {
+  const escapeConfig = await deriveEscapeConfig(settings, programId);
+  const escapeConfigAccount = await connection.getAccountInfo(escapeConfig);
+  return {
+    escapeConfig,
+    config: escapeConfigAccount ? parseEscapeConfig(Buffer.from(escapeConfigAccount.data)) : null,
   };
 }
 
@@ -793,6 +846,7 @@ export async function deriveSmartAccount(
   accountIndex: number,
   programId: Address,
 ): Promise<ProgramDerivedAddress> {
+  assertValidAccountIndex(accountIndex);
   return derivePda(programId, [
     SEED_PREFIX,
     addressBytes(settings),
@@ -860,6 +914,8 @@ export function buildExecuteEscapeSolInstruction(params: {
   lamports: bigint;
   emergencyExitState?: Address;
 }): Instruction {
+  assertValidAccountIndex(params.accountIndex);
+  assertValidAccountIndex(params.accountBump, 'accountBump');
   return ix(
     params.programId,
     [
@@ -895,6 +951,8 @@ export function buildExecuteEscapeTokenInstruction(params: {
   /** Mark the smart account writable so a full classic sweep can close the source and return its rent. */
   reclaimRent?: boolean;
 }): Instruction {
+  assertValidAccountIndex(params.accountIndex);
+  assertValidAccountIndex(params.accountBump, 'accountBump');
   return ix(
     params.programId,
     [

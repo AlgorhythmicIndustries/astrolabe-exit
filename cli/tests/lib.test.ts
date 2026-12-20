@@ -69,6 +69,9 @@ import {
   deriveAssociatedTokenAddress,
   deriveEscapeConfig,
   deriveSmartAccount,
+  fetchOptionalEscapeConfig,
+  fetchSettings,
+  parseAccountIndex,
   parseAccountIndices,
   parseAmount,
   parseEscapeConfig,
@@ -867,5 +870,80 @@ describe('Kamino obligation discovery (D136)', () => {
     expect(
       localLib.describeStrandedVenues({ hasPhoenix: false, kaminoObligations: [] }),
     ).toBeNull();
+  });
+});
+
+describe('D230: EscapeConfig decoupling and --account-index validation', () => {
+  it('loads settings without requiring EscapeConfig and returns null for absent EscapeConfig', async () => {
+    const settings = testAddress(81);
+    const escapeKey = testAddress(82);
+    const rawSettings = Buffer.alloc(SETTINGS_HEADER_LEN + 4 + SETTINGS_SIGNER_LEN);
+    rawSettings[0] = SETTINGS_DISCRIMINATOR;
+    rawSettings[1] = 1;
+    rawSettings.writeUInt32LE(1, SETTINGS_HEADER_LEN);
+    rawSettings[SETTINGS_HEADER_LEN + 4] = 0; // Ed25519
+    Buffer.from(addressBytes(escapeKey)).copy(rawSettings, SETTINGS_HEADER_LEN + 5);
+    rawSettings[SETTINGS_HEADER_LEN + 4 + 34] = PERMISSION_ESCAPE;
+
+    const mockRpc = {
+      getAccountInfo: async (target: Address) =>
+        target === settings ? { lamports: 1_000_000n, data: rawSettings } : null,
+    };
+
+    const { signers, header } = await fetchSettings(mockRpc, settings);
+    expect(signers).toHaveLength(1);
+    expect(signers[0].identity).toBe(escapeKey);
+    expect(signers[0].canEscape).toBe(true);
+    expect(header).toEqual({ compromiseLocked: false, eeConfigured: false });
+
+    const optionalEscape = await fetchOptionalEscapeConfig(mockRpc, settings, DEFAULT_PROGRAM_ID);
+    expect(optionalEscape.config).toBeNull();
+  });
+
+  it('rejects non-integer, negative, out-of-range, and empty --account-index values', async () => {
+    expect(parseAccountIndex('0')).toBe(0);
+    expect(parseAccountIndex('255')).toBe(255);
+    for (const bad of ['', 'foo', 'NaN', '-1', '256', '1.5', '0,1']) {
+      expect(() => parseAccountIndex(bad)).toThrow(/--account-index/);
+    }
+    expect(() => parseAccountIndices('')).toThrow(/--account-indices/);
+    expect(() => parseAccountIndices('0,')).toThrow(/--account-indices/);
+
+    const settings = testAddress(83);
+    await expect(deriveSmartAccount(settings, Number.NaN, DEFAULT_PROGRAM_ID)).rejects.toThrow(
+      /accountIndex/,
+    );
+    await expect(deriveSmartAccount(settings, 256, DEFAULT_PROGRAM_ID)).rejects.toThrow(
+      /accountIndex/,
+    );
+    expect(() =>
+      buildExecuteEscapeSolInstruction({
+        programId: DEFAULT_PROGRAM_ID,
+        settings,
+        escapeConfig: testAddress(84),
+        smartAccount: testAddress(85),
+        escapeSigner: testAddress(86),
+        destination: testAddress(87),
+        accountIndex: Number.NaN,
+        accountBump: 255,
+        lamports: 1n,
+      }),
+    ).toThrow(/accountIndex/);
+    expect(() =>
+      buildExecuteEscapeTokenInstruction({
+        programId: DEFAULT_PROGRAM_ID,
+        settings,
+        escapeConfig: testAddress(84),
+        smartAccount: testAddress(85),
+        escapeSigner: testAddress(86),
+        sourceToken: testAddress(87),
+        destinationToken: testAddress(88),
+        mint: testAddress(89),
+        tokenProgram: TOKEN_PROGRAM_ID,
+        accountIndex: -1,
+        accountBump: 255,
+        amount: 1n,
+      }),
+    ).toThrow(/accountIndex/);
   });
 });

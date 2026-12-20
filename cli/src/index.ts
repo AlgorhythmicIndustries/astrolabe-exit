@@ -40,6 +40,9 @@ import {
   decodePendingTransfer,
   discoverKaminoObligations,
   enumeratePendingActivity,
+  fetchOptionalEscapeConfig,
+  fetchSettings,
+  parseAccountIndex,
   parseAccountIndices,
   parseAmount,
   parseEscapeConfig,
@@ -135,23 +138,14 @@ async function fetchSettingsAndEscapeConfig(
   signers: SettingsSigner[];
   header: { compromiseLocked: boolean; eeConfigured: boolean };
 }> {
-  const escapeConfig = await deriveEscapeConfig(settings, programId);
-  const [settingsAccount, escapeConfigAccount] = await Promise.all([
-    connection.getAccountInfo(settings),
-    connection.getAccountInfo(escapeConfig),
+  const [{ signers, header }, { escapeConfig, config }] = await Promise.all([
+    fetchSettings(connection, settings),
+    fetchOptionalEscapeConfig(connection, settings, programId),
   ]);
-  if (!settingsAccount) {
-    throw new Error(`Settings account not found: ${settings}`);
-  }
-  if (!escapeConfigAccount) {
+  if (!config) {
     throw new Error(`Escape config account not found: ${escapeConfig}`);
   }
-  return {
-    escapeConfig,
-    config: parseEscapeConfig(Buffer.from(escapeConfigAccount.data)),
-    signers: parseSettings(Buffer.from(settingsAccount.data)),
-    header: parseSettingsHeader(Buffer.from(settingsAccount.data)),
-  };
+  return { escapeConfig, config, signers, header };
 }
 
 /**
@@ -270,12 +264,11 @@ program
     const globals = program.opts<CliOptions>();
     const { exitRpc } = createExitRpc(globals.rpc);
     const settings = address(options.settings);
-    const [accountIndex] = parseAccountIndices(String(options.accountIndex ?? '0'));
-    const { escapeConfig, config, signers, header } = await fetchSettingsAndEscapeConfig(
-      exitRpc,
-      settings,
-      programIdFrom(globals),
-    );
+    const accountIndex = parseAccountIndex(String(options.accountIndex ?? '0'));
+    const [{ signers, header }, { escapeConfig, config }] = await Promise.all([
+      fetchSettings(exitRpc, settings),
+      fetchOptionalEscapeConfig(exitRpc, settings, programIdFrom(globals)),
+    ]);
     warnInvalidEscapeSigners(signers);
     const [smartAccount] = await deriveSmartAccount(settings, accountIndex, programIdFrom(globals));
     const smartInfo = await exitRpc.getAccountInfo(smartAccount);
@@ -312,20 +305,23 @@ program
       discoverKaminoObligations(exitRpc, smartAccount),
     ]);
     let active: Address | null = null;
-    try {
-      active = activeDestination(config);
-    } catch {
-      active = null;
+    if (config) {
+      try {
+        active = activeDestination(config);
+      } catch {
+        active = null;
+      }
     }
     console.log(JSON.stringify({
       settings,
       accountIndex,
       escapeConfig,
+      escapeConfigConfigured: config !== null,
       compromiseLocked: header.compromiseLocked,
       eeConfigured: header.eeConfigured,
-      destination: config.destination ?? null,
-      pendingDestination: config.pendingDestination ?? null,
-      pendingActivationTs: config.pendingActivationTs.toString(),
+      destination: config?.destination ?? null,
+      pendingDestination: config?.pendingDestination ?? null,
+      pendingActivationTs: config ? config.pendingActivationTs.toString() : null,
       activeDestination: active,
       signers,
       smartAccount,
@@ -364,11 +360,7 @@ program
   .option('--dry-run', 'Print a base64 transaction instead of submitting')
   .action(async (options) => {
     const context = await loadEscapeContext(program.opts<CliOptions>(), options);
-    const { signers } = await fetchSettingsAndEscapeConfig(
-      context.exitRpc,
-      context.settings,
-      context.programId,
-    );
+    const { signers } = await fetchSettings(context.exitRpc, context.settings);
     assertEd25519EscapeSigner(signers, context.escapeSigner.address);
     const instruction = buildSetCompromiseLockInstruction({
       programId: context.programId,
@@ -499,7 +491,7 @@ program
   .action(async (options) => {
     const context = await loadEscapeContext(program.opts<CliOptions>(), options);
     const destination = address(options.destination);
-    const accountIndex = Number(options.accountIndex);
+    const accountIndex = parseAccountIndex(String(options.accountIndex ?? '0'));
     const target = await loadEscapeTarget(context, accountIndex);
     if (activeDestination(target.config) !== destination) {
       throw new Error('Provided destination does not match the active escape destination.');
@@ -533,7 +525,7 @@ program
   .option('--dry-run', 'Print a base64 transaction instead of submitting')
   .action(async (options) => {
     const context = await loadEscapeContext(program.opts<CliOptions>(), options);
-    const accountIndex = Number(options.accountIndex);
+    const accountIndex = parseAccountIndex(String(options.accountIndex ?? '0'));
     const target = await loadEscapeTarget(context, accountIndex);
     const destinationToken = address(options.destinationToken);
     const mint = address(options.mint);
