@@ -12,11 +12,22 @@ import {
   ASSOCIATED_TOKEN_PROGRAM_ID,
   DEFAULT_PROGRAM_ID,
   derivePda,
+  DISCRIMINATOR_CANCEL_EMERGENCY_EXIT,
   DISCRIMINATOR_CANCEL_ESCAPE_DESTINATION,
   DISCRIMINATOR_CONFIGURE_ESCAPE_DESTINATION,
   DISCRIMINATOR_EXECUTE_ESCAPE_SOL,
   DISCRIMINATOR_EXECUTE_ESCAPE_TOKEN,
   DISCRIMINATOR_SET_COMPROMISE_LOCK,
+  EE_REQUEST_CREATED_AT_OFFSET,
+  EE_REQUEST_PAYER_OFFSET,
+  EE_STATE_STATUS_OFFSET,
+  EE_STATE_TIMELOCK_DURATION_OFFSET,
+  EE_STATE_TIMELOCK_START_OFFSET,
+  EE_STATUS,
+  EMERGENCY_EXIT_REQUEST_DISCRIMINATOR,
+  EMERGENCY_EXIT_REQUEST_LEN,
+  EMERGENCY_EXIT_STATE_DISCRIMINATOR,
+  EMERGENCY_EXIT_STATE_LEN,
   ESCAPE_CONFIG_DISCRIMINATOR,
   ESCAPE_CONFIG_LEN,
   ESCAPE_DESTINATION_OFFSET,
@@ -27,6 +38,7 @@ import {
   PERMISSION_ESCAPE,
   RENT_SYSVAR_ADDRESS,
   SEED_EMERGENCY_EXIT,
+  SEED_EMERGENCY_EXIT_REQUEST,
   SEED_ESCAPE_CONFIG,
   SEED_PREFIX,
   SEED_SMART_ACCOUNT,
@@ -461,5 +473,186 @@ export function buildExecuteEscapeTokenInstruction(params: {
       Buffer.from([DISCRIMINATOR_EXECUTE_ESCAPE_TOKEN, params.accountIndex, params.accountBump]),
       writeU64Le(params.amount),
     ]),
+  );
+}
+
+export type EmergencyExitStatusName = 'inactive' | 'pending' | 'active' | 'completed';
+
+export type EmergencyExitState = {
+  status: EmergencyExitStatusName;
+  timelockDuration: number;
+  /** Unix seconds; 0 when no exit is running. */
+  timelockStart: bigint;
+};
+
+export type EmergencyExitRequest = {
+  createdAt: bigint;
+  /** Wallet that paid the request's rent; a cancel must refund it. */
+  requestPayer: Address;
+};
+
+const EE_STATUS_NAMES: Record<number, EmergencyExitStatusName> = {
+  [EE_STATUS.inactive]: 'inactive',
+  [EE_STATUS.pending]: 'pending',
+  [EE_STATUS.active]: 'active',
+  [EE_STATUS.completed]: 'completed',
+};
+
+export function parseEmergencyExitState(data: Buffer): EmergencyExitState {
+  if (data.length !== EMERGENCY_EXIT_STATE_LEN || data[0] !== EMERGENCY_EXIT_STATE_DISCRIMINATOR) {
+    throw new Error('Account is not an Astrolabe Emergency Exit state account.');
+  }
+  const status = EE_STATUS_NAMES[data[EE_STATE_STATUS_OFFSET]];
+  if (!status) {
+    throw new Error(`Unknown Emergency Exit status ${data[EE_STATE_STATUS_OFFSET]}.`);
+  }
+  return {
+    status,
+    timelockDuration: data.readUInt32LE(EE_STATE_TIMELOCK_DURATION_OFFSET),
+    timelockStart: data.readBigInt64LE(EE_STATE_TIMELOCK_START_OFFSET),
+  };
+}
+
+export function parseEmergencyExitRequest(data: Buffer): EmergencyExitRequest {
+  if (data.length !== EMERGENCY_EXIT_REQUEST_LEN || data[0] !== EMERGENCY_EXIT_REQUEST_DISCRIMINATOR) {
+    throw new Error('Account is not an Astrolabe Emergency Exit request account.');
+  }
+  return {
+    createdAt: data.readBigInt64LE(EE_REQUEST_CREATED_AT_OFFSET),
+    requestPayer: addressFromBytes(
+      data.subarray(EE_REQUEST_PAYER_OFFSET, EE_REQUEST_PAYER_OFFSET + 32),
+    ),
+  };
+}
+
+export async function deriveEmergencyExitRequest(
+  settings: Address,
+  programId: Address = DEFAULT_PROGRAM_ID,
+): Promise<Address> {
+  const [pda] = await derivePda(programId, [
+    SEED_PREFIX,
+    SEED_EMERGENCY_EXIT_REQUEST,
+    addressBytes(settings),
+  ]);
+  return pda;
+}
+
+/** Unix second at which a Pending exit can no longer be cancelled, or null when none is Pending. */
+export function emergencyExitCancelDeadline(state: EmergencyExitState): bigint | null {
+  if (state.status !== 'pending' || state.timelockStart <= 0n) return null;
+  return state.timelockStart + BigInt(state.timelockDuration);
+}
+
+/**
+ * Loads the account's Emergency Exit state and open request. `state` is null
+ * when the exit was never configured; `request` is null when none is open.
+ */
+export async function fetchEmergencyExit(
+  connection: Pick<ExitRpc, 'getAccountInfo'>,
+  settings: Address,
+  programId: Address,
+): Promise<{
+  emergencyExitState: Address;
+  emergencyExitRequest: Address;
+  state: EmergencyExitState | null;
+  request: EmergencyExitRequest | null;
+}> {
+  const [emergencyExitState, emergencyExitRequest] = await Promise.all([
+    deriveEmergencyExitState(settings, programId),
+    deriveEmergencyExitRequest(settings, programId),
+  ]);
+  const [stateAccount, requestAccount] = await Promise.all([
+    connection.getAccountInfo(emergencyExitState),
+    connection.getAccountInfo(emergencyExitRequest),
+  ]);
+  const requestData = requestAccount ? Buffer.from(requestAccount.data) : null;
+  return {
+    emergencyExitState,
+    emergencyExitRequest,
+    state: stateAccount ? parseEmergencyExitState(Buffer.from(stateAccount.data)) : null,
+    request: requestData && requestData.length > 0 ? parseEmergencyExitRequest(requestData) : null,
+  };
+}
+
+/**
+ * Checks a CancelEmergencyExit (disc 15) the way the program will, so the CLI
+ * refuses up front instead of sending a transaction that fails or does nothing.
+ *
+ * Any registered Ed25519 signer may cancel. While the account is
+ * compromise-locked only an Ed25519 signer with Escape may (pass-10 P10-01).
+ * A Pending exit can be cancelled until its timelock ends; on an Inactive or
+ * Completed account only an open request is closed.
+ */
+export function planEmergencyExitCancel(params: {
+  signers: SettingsSigner[];
+  signer: Address;
+  compromiseLocked: boolean;
+  state: EmergencyExitState | null;
+  request: EmergencyExitRequest | null;
+  nowUnixSeconds?: bigint;
+}): { cancelsPendingExit: boolean; closesRequest: boolean } {
+  const { state, request } = params;
+  if (params.compromiseLocked) {
+    assertEd25519EscapeSigner(params.signers, params.signer);
+  } else {
+    const match = params.signers.find((entry) => entry.identity === params.signer);
+    if (!match) {
+      throw new Error(`Signer ${params.signer} is not registered on this settings account.`);
+    }
+    if (match.keyType !== 'ed25519') {
+      throw new Error('This CLI signs with Ed25519 keys only; cancel with a passkey in the app.');
+    }
+  }
+  if (!state) {
+    throw new Error('Emergency Exit is not configured on this account; there is nothing to cancel.');
+  }
+  if (state.status === 'active') {
+    throw new Error(
+      'The Emergency Exit is already Active: its timelock has ended and it can no longer be cancelled.',
+    );
+  }
+  if (state.status === 'pending') {
+    const now = params.nowUnixSeconds ?? BigInt(Math.floor(Date.now() / 1000));
+    const deadline = emergencyExitCancelDeadline(state);
+    if (deadline !== null && now >= deadline) {
+      throw new Error(
+        `The Emergency Exit timelock ended at ${new Date(Number(deadline) * 1000).toISOString()}; `
+          + 'it can no longer be cancelled.',
+      );
+    }
+    return { cancelsPendingExit: true, closesRequest: request !== null };
+  }
+  if (!request) {
+    throw new Error(
+      `The Emergency Exit is ${state.status} and no request is open; there is nothing to cancel.`,
+    );
+  }
+  return { cancelsPendingExit: false, closesRequest: true };
+}
+
+/**
+ * CancelEmergencyExit (disc 15) signed by an Ed25519 key. An open request's
+ * rent goes back to `requestPayer`, which must be the wallet that paid it.
+ * The passkey slots (sysvars, separate fee payer) are omitted.
+ */
+export function buildCancelEmergencyExitInstruction(params: {
+  programId: Address;
+  settings: Address;
+  emergencyExitState: Address;
+  emergencyExitRequest: Address;
+  signer: Address;
+  requestPayer: Address;
+}): Instruction {
+  return ix(
+    params.programId,
+    [
+      meta(params.settings, AccountRole.WRITABLE),
+      meta(params.emergencyExitState, AccountRole.WRITABLE),
+      meta(params.emergencyExitRequest, AccountRole.WRITABLE),
+      meta(params.signer, AccountRole.READONLY_SIGNER),
+      meta(params.requestPayer, AccountRole.WRITABLE),
+      meta(SYSTEM_PROGRAM_ADDRESS, AccountRole.READONLY),
+    ],
+    Buffer.from([DISCRIMINATOR_CANCEL_EMERGENCY_EXIT]),
   );
 }

@@ -19,9 +19,14 @@ import {
   PendingAssetKind,
   decodePendingOfframp as decodeSdkPendingOfframp,
   decodePendingTransfer as decodeSdkPendingTransfer,
+  deriveEeRequestPda as deriveSdkEeRequestPda,
+  deriveEeStatePda as deriveSdkEmergencyExitStatePda,
   deriveEscapeConfigPda as deriveSdkEscapeConfigPda,
   deriveSmartAccountPda as deriveSdkSmartAccountPda,
+  getCancelEmergencyExitInstruction,
   getCancelEscapeDestinationInstruction,
+  getEmergencyExitRequestAccountEncoder,
+  getEmergencyExitStateAccountEncoder,
   getConfigureEscapeDestinationInstruction,
   getCancelOfframpInstruction,
   getCancelSendInstruction,
@@ -56,6 +61,7 @@ import {
   addressBytes,
   assertDestinationTokenMatchesActiveDestination,
   assertEd25519EscapeSigner,
+  buildCancelEmergencyExitInstruction,
   buildCancelEscapeDestinationInstruction,
   buildCancelOfframpInstruction,
   buildCancelPendingInstruction,
@@ -67,6 +73,8 @@ import {
   decodePendingOfframp,
   decodePendingTransfer,
   deriveAssociatedTokenAddress,
+  deriveEmergencyExitRequest,
+  deriveEmergencyExitState,
   deriveEscapeConfig,
   deriveSmartAccount,
   fetchOptionalEscapeConfig,
@@ -74,12 +82,16 @@ import {
   parseAccountIndex,
   parseAccountIndices,
   parseAmount,
+  parseEmergencyExitRequest,
+  parseEmergencyExitState,
+  planEmergencyExitCancel,
   parseEscapeConfig,
   parseRentSponsor,
   parseSettings,
   parseSettingsHeader,
   warnInvalidEscapeSigners,
   writeU64Le,
+  type EmergencyExitState,
   type EscapeConfig,
 } from '../src/lib.js';
 
@@ -1042,5 +1054,135 @@ describe('D231: Kamino Earn vault farm discovery parity', () => {
         kaminoVaultFarms: found,
       }),
     ).toContain(steakhouse.name);
+  });
+});
+
+describe('cancel Emergency Exit (disc 15)', () => {
+  const settings = testAddress(40);
+  const eeState = testAddress(41);
+  const eeRequest = testAddress(42);
+  const signer = testAddress(43);
+  const requestPayer = testAddress(44);
+  const escape = testAddress(45);
+  const admin = testAddress(46);
+  const passkey = testAddress(47);
+  const signerNoop = {
+    address: signer,
+    signTransactions: async <T>(transactions: readonly T[]) => transactions,
+  };
+  const signers = parseSettings(settingsFixture([
+    { keyType: 0, identity: escape, permissions: PERMISSION_ESCAPE },
+    { keyType: 0, identity: admin, permissions: 0x03 },
+    { keyType: 1, identity: passkey, permissions: 0x03 },
+  ]));
+  const NOW = 1_700_000_000n;
+  const pending: EmergencyExitState = {
+    status: 'pending',
+    timelockDuration: 259_200,
+    timelockStart: NOW - 10n,
+  };
+  const request = { createdAt: NOW - 100n, requestPayer };
+
+  it('matches CancelEmergencyExit signed by an Ed25519 key from the SDK', () => {
+    const local = buildCancelEmergencyExitInstruction({
+      programId: DEFAULT_PROGRAM_ID,
+      settings,
+      emergencyExitState: eeState,
+      emergencyExitRequest: eeRequest,
+      signer,
+      requestPayer,
+    });
+    const generated = getCancelEmergencyExitInstruction({
+      settings: settings as never,
+      eeState: eeState as never,
+      eeRequest: eeRequest as never,
+      signer: signerNoop as never,
+      requestPayer: requestPayer as never,
+    }, { programAddress: DEFAULT_PROGRAM_ID as never });
+    // Omitted optional accounts (passkey sysvars, separate fee payer) are program-address placeholders.
+    const generatedRequired = generatedAccountMetas(generated.accounts)
+      .filter((account) => account.address !== DEFAULT_PROGRAM_ID);
+    expect(generated.accounts).toHaveLength(generatedRequired.length + 3);
+    expect(local.programAddress).toBe(generated.programAddress);
+    expect(Buffer.from(local.data ?? [])).toEqual(Buffer.from(generated.data));
+    expect(localAccountMetas(local)).toEqual(generatedRequired);
+  });
+
+  it('derives the same EE state and request PDAs as the SDK', async () => {
+    expect(await deriveEmergencyExitState(settings, ASTROLABE_PROGRAM_PROGRAM_ADDRESS))
+      .toBe((await deriveSdkEmergencyExitStatePda(settings as never))[0]);
+    expect(await deriveEmergencyExitRequest(settings, ASTROLABE_PROGRAM_PROGRAM_ADDRESS))
+      .toBe((await deriveSdkEeRequestPda(settings as never))[0]);
+  });
+
+  it('reads status, timelock and request payer at the SDK codec offsets', () => {
+    const stateBytes = Buffer.from(getEmergencyExitStateAccountEncoder().encode({
+      discriminator: 3,
+      version: 1,
+      bump: 255,
+      status: 1,
+      exitMode: 0,
+      padding: new Uint8Array(3),
+      settings,
+      recoveryAddress: testAddress(48),
+      recoveryEmailHash: new Uint8Array(32).fill(9),
+      timelockDuration: 259_200,
+      commitCounter: 4,
+      timelockStart: 1_700_000_123n,
+      offrampMint: testAddress(49),
+      configUpdatedAt: 1_600_000_000n,
+    }));
+    expect(parseEmergencyExitState(stateBytes)).toEqual({
+      status: 'pending',
+      timelockDuration: 259_200,
+      timelockStart: 1_700_000_123n,
+    });
+    const requestBytes = Buffer.from(getEmergencyExitRequestAccountEncoder().encode({
+      discriminator: 4,
+      version: 1,
+      bump: 254,
+      padding: new Uint8Array(5),
+      settings,
+      nonce: new Uint8Array(32).fill(7),
+      createdAt: 1_700_000_001n,
+      requestPayer,
+    }));
+    expect(parseEmergencyExitRequest(requestBytes)).toEqual({ createdAt: 1_700_000_001n, requestPayer });
+    expect(() => parseEmergencyExitState(requestBytes)).toThrow('not an Astrolabe Emergency Exit state');
+    expect(() => parseEmergencyExitRequest(stateBytes)).toThrow('not an Astrolabe Emergency Exit request');
+  });
+
+  it('lets any registered Ed25519 key cancel while unlocked, and only Escape while locked (P10-01)', () => {
+    const plan = (who: Address, compromiseLocked: boolean) => planEmergencyExitCancel({
+      signers, signer: who, compromiseLocked, state: pending, request, nowUnixSeconds: NOW,
+    });
+    expect(plan(admin, false)).toEqual({ cancelsPendingExit: true, closesRequest: true });
+    expect(plan(escape, false)).toEqual({ cancelsPendingExit: true, closesRequest: true });
+    expect(plan(escape, true)).toEqual({ cancelsPendingExit: true, closesRequest: true });
+    expect(() => plan(admin, true)).toThrow('does not have the Escape permission bit');
+    expect(() => plan(passkey, false)).toThrow('Ed25519 keys only');
+    expect(() => plan(testAddress(50), false)).toThrow('is not registered');
+  });
+
+  it('refuses cancels the program would reject or that would do nothing', () => {
+    const plan = (state: EmergencyExitState | null, open: typeof request | null) =>
+      planEmergencyExitCancel({
+        signers, signer: escape, compromiseLocked: false, state, request: open, nowUnixSeconds: NOW,
+      });
+    const deadline = pending.timelockStart + BigInt(pending.timelockDuration);
+    expect(() => planEmergencyExitCancel({
+      signers, signer: escape, compromiseLocked: false, state: pending, request: null,
+      nowUnixSeconds: deadline,
+    })).toThrow('can no longer be cancelled');
+    expect(planEmergencyExitCancel({
+      signers, signer: escape, compromiseLocked: false, state: pending, request: null,
+      nowUnixSeconds: deadline - 1n,
+    })).toEqual({ cancelsPendingExit: true, closesRequest: false });
+    expect(() => plan({ ...pending, status: 'active' }, null)).toThrow('already Active');
+    expect(() => plan(null, null)).toThrow('not configured');
+    expect(() => plan({ ...pending, status: 'inactive', timelockStart: 0n }, null))
+      .toThrow('nothing to cancel');
+    expect(plan({ ...pending, status: 'completed' }, request))
+      .toEqual({ cancelsPendingExit: false, closesRequest: true });
   });
 });

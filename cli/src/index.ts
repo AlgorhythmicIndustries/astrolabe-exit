@@ -25,6 +25,7 @@ import {
   addressFromBytes,
   assertDestinationTokenMatchesActiveDestination,
   assertEd25519EscapeSigner,
+  buildCancelEmergencyExitInstruction,
   buildCancelEscapeDestinationInstruction,
   buildCancelPendingInstruction,
   buildConfigureEscapeDestinationInstruction,
@@ -40,13 +41,16 @@ import {
   decodePendingTransfer,
   discoverKaminoObligations,
   discoverKaminoVaultFarms,
+  emergencyExitCancelDeadline,
   enumeratePendingActivity,
+  fetchEmergencyExit,
   fetchOptionalEscapeConfig,
   fetchSettings,
   parseAccountIndex,
   parseAccountIndices,
   parseAmount,
   parseEscapeConfig,
+  planEmergencyExitCancel,
   warnInvalidEscapeSigners,
   type EscapeConfig,
   type PendingCancelKind,
@@ -302,11 +306,13 @@ program
         new Uint8Array([0, 0]),
       ],
     });
-    const [phoenix, kaminoObligations, kaminoVaultFarms] = await Promise.all([
+    const [phoenix, kaminoObligations, kaminoVaultFarms, exit] = await Promise.all([
       exitRpc.getAccountInfo(phoenixTrader),
       discoverKaminoObligations(exitRpc, smartAccount),
       discoverKaminoVaultFarms(exitRpc, smartAccount),
+      fetchEmergencyExit(exitRpc, settings, programIdFrom(globals)),
     ]);
+    const cancelDeadline = exit.state ? emergencyExitCancelDeadline(exit.state) : null;
     let active: Address | null = null;
     if (config) {
       try {
@@ -322,6 +328,14 @@ program
       escapeConfigConfigured: config !== null,
       compromiseLocked: header.compromiseLocked,
       eeConfigured: header.eeConfigured,
+      emergencyExit: exit.state
+        ? {
+            status: exit.state.status,
+            timelockStart: exit.state.timelockStart.toString(),
+            cancelDeadline: cancelDeadline === null ? null : cancelDeadline.toString(),
+            openRequest: exit.request !== null,
+          }
+        : null,
       destination: config?.destination ?? null,
       pendingDestination: config?.pendingDestination ?? null,
       pendingActivationTs: config ? config.pendingActivationTs.toString() : null,
@@ -458,6 +472,45 @@ program
       escapeSigner: context.escapeSigner.address,
     });
     await sendOrPrint(context, instruction, options.dryRun);
+  });
+
+program
+  .command('cancel-emergency-exit')
+  .description('Cancel a Pending Emergency Exit before its timelock ends, or withdraw an open exit request. Any registered Ed25519 signer may cancel; while the account is compromise-locked only the Escape signer may.')
+  .requiredOption('--settings <address>', 'Settings PDA')
+  .requiredOption('--escape-signer <path>', 'Ed25519 signer keypair; must hold Escape while the account is compromise-locked')
+  .option('--fee-payer <path>', 'Fee payer keypair; defaults to the signer')
+  .option('--dry-run', 'Print a base64 transaction instead of submitting')
+  .action(async (options) => {
+    const context = await loadEscapeContext(program.opts<CliOptions>(), options);
+    const [{ signers, header }, exit] = await Promise.all([
+      fetchSettings(context.exitRpc, context.settings),
+      fetchEmergencyExit(context.exitRpc, context.settings, context.programId),
+    ]);
+    const plan = planEmergencyExitCancel({
+      signers,
+      signer: context.escapeSigner.address,
+      compromiseLocked: header.compromiseLocked,
+      state: exit.state,
+      request: exit.request,
+    });
+    const instruction = buildCancelEmergencyExitInstruction({
+      programId: context.programId,
+      settings: context.settings,
+      emergencyExitState: exit.emergencyExitState,
+      emergencyExitRequest: exit.emergencyExitRequest,
+      signer: context.escapeSigner.address,
+      // An open request's rent must go back to whoever paid it.
+      requestPayer: exit.request?.requestPayer ?? context.feePayer.address,
+    });
+    await sendOrPrint(context, instruction, options.dryRun);
+    if (!options.dryRun) {
+      console.log(JSON.stringify({
+        cancelledPendingExit: plan.cancelsPendingExit,
+        closedRequest: plan.closesRequest,
+        requestRentRefundedTo: exit.request?.requestPayer ?? null,
+      }, null, 2));
+    }
   });
 
 program

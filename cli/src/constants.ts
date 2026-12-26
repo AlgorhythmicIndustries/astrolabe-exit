@@ -45,12 +45,25 @@ export const KLEND_PROGRAM_ID = address('KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYav
 export const KFARMS_PROGRAM_ID = address('FarmsPZpWu9i7Kky8tPN37rs2TpmMrAZrC7S7vJa91Hr');
 export const DISCRIMINATOR_EXECUTE_ESCAPE_TOKEN = 26;
 export const DISCRIMINATOR_EXECUTE_ESCAPE_SOL = 27;
+export const DISCRIMINATOR_CANCEL_EMERGENCY_EXIT = 15;
+export const EMERGENCY_EXIT_STATE_DISCRIMINATOR = 3;
+export const EMERGENCY_EXIT_STATE_LEN = 160;
+export const EE_STATE_STATUS_OFFSET = 3;
+export const EE_STATE_TIMELOCK_DURATION_OFFSET = 104;
+export const EE_STATE_TIMELOCK_START_OFFSET = 112;
+export const EMERGENCY_EXIT_REQUEST_DISCRIMINATOR = 4;
+export const EMERGENCY_EXIT_REQUEST_LEN = 112;
+export const EE_REQUEST_CREATED_AT_OFFSET = 72;
+export const EE_REQUEST_PAYER_OFFSET = 80;
+/** `EmergencyExitStatus` in the program. */
+export const EE_STATUS = { inactive: 0, pending: 1, active: 2, completed: 3 } as const;
 export const TOKEN_ACCOUNT_OWNER_OFFSET = 32;
 
 export const SEED_PREFIX = Buffer.from('smart_account');
 export const SEED_ESCAPE_CONFIG = Buffer.from('escape_config');
 export const SEED_SMART_ACCOUNT = Buffer.from('smart_account');
 export const SEED_EMERGENCY_EXIT = Buffer.from('emergency_exit');
+export const SEED_EMERGENCY_EXIT_REQUEST = Buffer.from('ee_request');
 export const SEED_PENDING_TRANSFER = Buffer.from('pending_transfer');
 export const SEED_PENDING_OFFRAMP = Buffer.from('pending_offramp');
 

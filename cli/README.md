@@ -21,7 +21,7 @@ npm start -- show \
   --settings <SETTINGS_PDA>
 ```
 
-The output includes the active destination, pending destination, pending activation timestamp, registered signers, the smart account's SOL and token accounts, and a Phoenix trader account when one exists. Liquid token accounts are swept even when they are not the canonical ATA. A Phoenix trader or a Kamino obligation is reported and left in place: those positions are not token balances, and this CLI does not impersonate the emergency-exit oracle.
+The output includes the active destination, pending destination, pending activation timestamp, the Emergency Exit status (with the time its cancel window closes and whether a request is open), registered signers, the smart account's SOL and token accounts, and a Phoenix trader account when one exists. Liquid token accounts are swept even when they are not the canonical ATA. A Phoenix trader or a Kamino obligation is reported and left in place: those positions are not token balances, and this CLI does not impersonate the emergency-exit oracle.
 
 ## Lock-First Compromise Response
 
@@ -99,6 +99,29 @@ Use `--account-indices 0,1` when the settings PDA controls more than the
 default smart-account index. Any indices discovered in pending state, and the
 indices of a resumed report, are added automatically. Transactions are intentionally small legacy transactions; the
 workflow does not require address lookup tables.
+
+## Cancel an Emergency Exit
+
+```bash
+npm start -- cancel-emergency-exit \
+  --rpc https://api.mainnet-beta.solana.com \
+  --settings <SETTINGS_PDA> \
+  --escape-signer ./escape-signer.json
+```
+
+Cancels a Pending Emergency Exit before its timelock ends (72 hours in
+production), or withdraws an exit request that was committed but not yet
+verified. Any registered Ed25519 signer may cancel. While the account is
+compromise-locked, only the Escape signer may: a stolen primary key cannot stop
+the owner's exit during the freeze (program-v2 P10-01). Passkeys cannot sign
+here; cancel with a passkey in the app.
+
+The command reads the exit state first and refuses when there is nothing the
+program would cancel: the exit is not configured, already Active, past its
+timelock, or Inactive/Completed with no open request. An open request's rent is
+refunded to the wallet that paid for it, as the program requires. `respond`
+does not cancel an exit: the exit pays out only to the recovery address
+configured before the lock, and the lock blocks changing it.
 
 ## Escape SOL
 
