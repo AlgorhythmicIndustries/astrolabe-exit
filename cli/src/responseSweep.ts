@@ -76,14 +76,19 @@ async function enumerateTokenSweeps(params: {
           continue;
         }
         if (amount === 0n && !classic) {
+          // Nothing left to sweep, so this does not make the response partial.
           skipped.push({
             id: `${params.attempt}:sweep-token:${pubkey}`,
             attempt: params.attempt,
             phase: 'sweep-token',
             target: pubkey,
-            status: 'skipped',
-            error: 'Empty Token-2022 account left open: the escape path closes classic SPL Token accounts only.',
-            detail: { accountIndex: params.accountIndex, mint },
+            status: 'already-complete',
+            detail: {
+              accountIndex: params.accountIndex,
+              mint,
+              reason: 'empty-token-2022-left-open',
+              note: 'The escape path closes classic SPL Token accounts only.',
+            },
             recordedAt: params.recordedAt,
           });
           continue;
@@ -237,8 +242,10 @@ async function sweepTokens(context: ResponseContext, sweep: SweepTarget): Promis
 
   for (const token of enumerated.sweeps) {
     let latest;
+    let latestAmount = 0n;
     try {
       latest = await params.connection.getAccountInfo(token.source);
+      if (latest) latestAmount = readTokenAmount(Buffer.from(latest.data));
     } catch (error) {
       await record('sweep-token', token.source, 'failed', {
         error: `Source token preflight failed: ${message(error)}`,
@@ -252,7 +259,6 @@ async function sweepTokens(context: ResponseContext, sweep: SweepTarget): Promis
       });
       continue;
     }
-    const latestAmount = readTokenAmount(Buffer.from(latest.data));
     if (latestAmount === 0n && !token.rentOnly) {
       await record('sweep-token', token.source, 'already-complete', {
         detail: { accountIndex, reason: 'source-empty-before-submit' },

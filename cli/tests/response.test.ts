@@ -44,6 +44,7 @@ import {
   type EscapeDestinationDecision,
   type ResponsePhase,
 } from '../src/response.js';
+import { TOKEN_2022_PROGRAM_ID } from '../src/responseTypes.js';
 import type { AccountInfo, ExitRpc } from '../src/rpc.js';
 
 const addressDecoder = getAddressDecoder();
@@ -622,6 +623,36 @@ describe('token sweep rent reclaim', () => {
         return harness.defaultSubmit(instructions, context);
       },
     });
+    expect(report.operations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ phase: 'sweep-token', status: 'failed' }),
+    ]));
+  });
+
+  it('stays complete when only an emptied Token-2022 account is left open', async () => {
+    const harness = await createHarness({ sendCount: 0, offrampCount: 0 });
+    harness.connection.getTokenAccountsByOwner = async (_owner, filter) => (
+      filter.programId === TOKEN_PROGRAM_ID
+        ? []
+        : [{ pubkey: key(90), account: account(tokenData(key(52), key(91), 0n), TOKEN_2022_PROGRAM_ID) }]
+    );
+    const report = await harness.run();
+    expect(harness.phases).not.toContain('sweep-token');
+    expect(report.outcome).toBe('complete');
+    expect(report.operations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ phase: 'sweep-token', target: key(90), status: 'already-complete' }),
+    ]));
+  });
+
+  it('keeps going when a source account no longer holds token data', async () => {
+    const harness = await createHarness({ sendCount: 0, offrampCount: 0 });
+    const read = harness.connection.getAccountInfo;
+    const [listed] = await harness.connection.getTokenAccountsByOwner(key(1), { programId: TOKEN_PROGRAM_ID });
+    harness.connection.getAccountInfo = async (target, ...rest) => (
+      target === listed!.pubkey ? account(Buffer.alloc(0)) : read(target, ...rest)
+    );
+    const report = await harness.run();
+    expect(harness.phases).toContain('sweep-sol');
+    expect(report.outcome).toBe('partial');
     expect(report.operations).toEqual(expect.arrayContaining([
       expect.objectContaining({ phase: 'sweep-token', status: 'failed' }),
     ]));
