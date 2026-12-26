@@ -1,0 +1,62 @@
+{
+  "name": "astrolabe-exit-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Desktop app for the Astrolabe emergency exit. Wraps astrolabe-exit-cli's library: no second implementation of the money path.",
+  "main": "build/main.cjs",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "start": "npm run build && electron .",
+    "typecheck": "tsc --noEmit",
+    "e2e": "npm run build && tsx scripts/e2e.ts",
+    "dist:linux": "npm run build && electron-builder --linux AppImage",
+    "test": "node scripts/test.mjs"
+  },
+  "license": "UNLICENSED",
+  "devDependencies": {
+    "@fontsource/atkinson-hyperlegible": "5.2.6",
+    "@fontsource/atkinson-hyperlegible-mono": "5.2.5",
+    "@scure/bip39": "2.4.0",
+    "@types/node": "22.18.0",
+    "@types/qrcode": "1.5.5",
+    "electron": "44.12.1",
+    "electron-builder": "26.0.12",
+    "esbuild": "0.25.10",
+    "qrcode": "1.5.4",
+    "tsx": "4.20.5",
+    "typescript": "5.9.3"
+  },
+  "build": {
+    "appId": "com.astrolabe.exit",
+    "productName": "Astrolabe Emergency Exit",
+    "files": [
+      "build/main.cjs",
+      "build/preload.cjs",
+      "renderer/**",
+      "package.json"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "linux": {
+      "category": "Finance",
+      "artifactName": "astrolabe-exit-${version}.${ext}"
+    },
+    "mac": {
+      "category": "public.app-category.finance",
+      "target": [
+        "dmg"
+      ],
+      "hardenedRuntime": true
+    },
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "electronLanguages": [
+      "en-US"
+    ]
+  }
+}
