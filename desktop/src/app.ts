@@ -476,7 +476,7 @@ export async function startApp(options: StartOptions = {}): Promise<BrowserWindo
     height: 820,
     minWidth: 520,
     minHeight: 560,
-    title: 'Astrolabe Emergency Exit',
+    title: 'Astrolabe Exit',
     show: options.show ?? true,
     backgroundColor: '#EDF1F4',
     webPreferences: {

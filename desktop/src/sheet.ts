@@ -48,10 +48,10 @@ export function backupSheetHtml(params: Sheet): string {
 <ol>${words}</ol>
 <div class="box">
   <p><strong>Keep this paper somewhere safe and private.</strong> Anyone with these words can freeze your account or send your money to your safe wallet. They cannot send it anywhere else.</p>
-  <p>Never type these words into a website or a wallet app. Only the Astrolabe Emergency Exit app uses them.</p>
+  <p>Never type these words into a website or a wallet app. Only the Astrolabe Exit app uses them.</p>
 </div>
 <h2>How to use it</h2>
-<p>Open the Astrolabe Emergency Exit app on a computer. Choose <strong>Type my 12 backup words</strong> and type the words in the order shown.</p>
+<p>Open the Astrolabe Exit app on a computer. Choose <strong>Type my 12 backup words</strong> and type the words in the order shown.</p>
 <h2>Exit key address</h2>
 <p class="addr">${address}</p>
 <p>This is not a secret. It lets you check that the words open the right key.</p>`);
@@ -63,13 +63,13 @@ export function safeWalletSheetHtml(params: Sheet): string {
   return page('Astrolabe safe wallet', `<p class="kind">Safe wallet</p>
 <h1>Your safe wallet</h1>
 <p class="date">Made on ${esc(date)}</p>
-<p>If you ever use the emergency exit, your money goes to this wallet. These 12 words are the only way to open it. Nobody, including Astrolabe, has another copy.</p>
+<p>If you ever use the Astrolabe Exit app, your money goes to this wallet. These 12 words are the only way to open it. Nobody, including Astrolabe, has another copy.</p>
 <ol>${words}</ol>
 <div class="box">
   <p><strong>Anyone with these words can take the money in this wallet.</strong> Keep this paper somewhere safe and private.</p>
   <p><strong>Keep it apart from your exit key.</strong> Store it in a different place from your exit key file and your exit key words.</p>
 </div>
-<h2>How to use it after an emergency exit</h2>
+<h2>How to use it after an exit</h2>
 <p>Install a Solana wallet app, such as Phantom or Solflare, on your phone or computer. Choose to import an existing wallet with a recovery phrase, and type these 12 words in order. Check that the app shows the address below. Your money will be there.</p>
 <h2>Safe wallet address</h2>
 <p class="addr">${address}</p>

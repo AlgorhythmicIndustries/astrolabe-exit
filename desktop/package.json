@@ -28,7 +28,7 @@
   },
   "build": {
     "appId": "com.astrolabe.exit",
-    "productName": "Astrolabe Emergency Exit",
+    "productName": "Astrolabe Exit",
     "files": [
       "build/main.cjs",
       "build/preload.cjs",

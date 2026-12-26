@@ -1,4 +1,8 @@
-# Astrolabe Emergency Exit (desktop experiment)
+# Astrolabe Exit (desktop experiment)
+
+The app is called **Astrolabe Exit** so it is never confused with Emergency
+Exit, the web app's email-verified recovery to a Recovery Address. The two are
+separate ways out with separate destinations.
 
 A desktop app for the escape-only exit, for people who will never open a
 terminal. It drives `astrolabe-exit-cli`'s library directly: every instruction
@@ -52,14 +56,17 @@ the words. Each box accepts a word cut to its first four letters (BIP39 words
 are unique by then), pasting all 12 into the first box fills them all, and a
 misspelled word is named by number and focused.
 
-**Step 3 in Astrolabe (branch `feat/exit-key-registration`, not merged).** The
-web app's Settings page has an **Emergency exit app** card
+**Step 3 in Astrolabe.** In the web app, Settings → **Account recovery
+setup** has an **Exit key** section
 (`astrolabe-frontend/src/app/(authenticated)/settings/ExitKeySettings.tsx`):
 
 1. **Exit key.** Paste the address this app shows, choose **Add exit key**,
    confirm with a Full access passkey. Listed keys have a **Remove** button.
 2. **Safe wallet.** Paste a wallet's receiving address, choose **Set safe
    wallet**. It takes effect after the program's delay (72 hours on mainnet).
+   With a Direct transfer Emergency Exit, **Use my Recovery Address** fills in
+   that address; it is not offered for Swap and Offramp, whose address belongs
+   to an exchange.
 
 The backend relays them through three new routes, each authorized by the
 session's on-chain Admin passkey and paid by the backend fee payer

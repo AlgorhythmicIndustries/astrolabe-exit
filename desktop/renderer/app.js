@@ -1,7 +1,7 @@
 'use strict';
 
 /*
- * Screens for the emergency exit. Words used everywhere, and only these:
+ * Screens for Astrolabe Exit. Words used everywhere, and only these:
  *   exit key        the Escape signer file
  *   safe wallet     the escape destination
  *   freeze          the compromise lock
@@ -221,7 +221,7 @@ async function single(promise, busyText, doneText) {
 // ---------------------------------------------------------------- screens
 
 function pageHeader(right = '') {
-  return `<div class="top"><span class="name">Astrolabe Emergency Exit</span>${right}</div>`;
+  return `<div class="top"><span class="name">Astrolabe Exit</span>${right}</div>`;
 }
 
 function errorBox() {
@@ -230,7 +230,7 @@ function errorBox() {
   const fix = {
     'fee-funds': '<p>Add a little SOL to your exit key, then try again.</p><div class="row"><button class="plain" data-action="show-fees">Show me how</button></div>',
     offline: '',
-    'not-a-key': '<p>Your exit key is a small file you saved when you set up the emergency exit. It usually ends in <span class="mono">.json</span>.</p>',
+    'not-a-key': '<p>Your exit key is a small file you saved when you set up this app. It usually ends in <span class="mono">.json</span>.</p>',
   }[code] ?? '';
   return `<div class="error" role="alert"><strong>${esc(message)}</strong>${fix}${detail ? `<details><summary>Technical details</summary><pre>${esc(detail)}</pre></details>` : ''}</div>`;
 }
@@ -248,7 +248,7 @@ const screens = {
       ${errorBox()}
       <div class="actions">
         <button class="exit" data-action="pick-key" autofocus>${ICON.key}<span>Open my exit key</span></button>
-        <p class="explain">Your exit key is the file you saved when you set up the emergency exit. You can also drag it onto this window.</p>
+        <p class="explain">Your exit key is the file you saved when you set up this app. You can also drag it onto this window.</p>
         <div class="row"><button class="plain" data-action="go" data-to="words">Type my 12 backup words instead</button></div>
       </div>
       <div class="setup-callout">
@@ -262,9 +262,9 @@ const screens = {
   'not-found'() {
     const notExit = state.lookup === 'not-exit-key';
     return `${pageHeader()}
-      <h1>${notExit ? 'This key cannot use the emergency exit' : 'No Astrolabe account uses this key'}</h1>
+      <h1>${notExit ? 'This key cannot use Astrolabe Exit' : 'No Astrolabe account uses this key'}</h1>
       <p class="lead">${notExit
-        ? 'This key belongs to an Astrolabe account, but it is not the exit key. Look for the file you saved when you set up the emergency exit.'
+        ? 'This key belongs to an Astrolabe account, but it is not the exit key. Look for the file you saved when you set up this app.'
         : 'Check that you opened your exit key, not another file. If you only just created this key, it has to be added to your account in Astrolabe first. If you know your account address, you can enter it instead.'}</p>
       <p class="quiet">Key opened: <span class="mono">${esc(short(state.keyAddress))}</span></p>
       ${errorBox()}
@@ -321,7 +321,7 @@ const screens = {
     return `${pageHeader()}
       <h1>Save your exit key file</h1>
       <p class="lead">Save it where you will find it again, such as your Documents folder. If you have a USB stick, keep a copy there too.</p>
-      <p>The file and your 12 words are the same key. Either one is enough to use the emergency exit.</p>
+      <p>The file and your 12 words are the same key. Either one is enough to use this app.</p>
       ${errorBox()}
       <button class="exit" data-action="setup-save">${ICON.key}<span>Save exit key file</span></button>`;
   },
@@ -344,7 +344,7 @@ const screens = {
     const words = state.walletWords;
     return `${pageHeader()}
       <h1>Write down your safe wallet's 12 words</h1>
-      <p class="lead">These words open your safe wallet. They are different from your exit key words. After an emergency exit, you type them into a wallet app to use your money.</p>
+      <p class="lead">These words open your safe wallet. They are different from your exit key words. After an exit, you type them into a wallet app to use your money.</p>
       <ol class="wordgrid">${words.map((word, i) => `<li><span class="n">${i + 1}</span><span class="w">${esc(word)}</span></li>`).join('')}</ol>
       <div class="note"><strong>This paper is the only copy</strong><p>Keep it in a different place from your exit key. Do not take a photo of it or save it online. If you print it, print on paper: do not save it as a PDF.</p></div>
       ${errorBox()}
@@ -369,7 +369,7 @@ const screens = {
     return `${pageHeader()}
       ${state.flash ? `<div class="note calm" role="status"><strong>${esc(state.flash)}</strong></div>` : ''}
       <h1>Add your exit key to Astrolabe</h1>
-      <p class="lead">Astrolabe needs to know this exit key is yours. In Astrolabe, open Settings and find <strong>Emergency exit app</strong>. Paste this exit key there, choose <strong>Add exit key</strong> and confirm with your passkey. Then set your safe wallet in the same place.</p>
+      <p class="lead">Astrolabe needs to know this exit key is yours. In Astrolabe, open <strong>Settings</strong>. Under <strong>Account recovery setup</strong>, find <strong>Exit key</strong>. Paste this exit key, choose <strong>Add exit key</strong> and confirm with your passkey. Then, in the same place, set your safe wallet and choose <strong>Set safe wallet</strong>. This is not your Recovery Address: never paste the exit key there.</p>
       <h2>Your exit key</h2>
       ${addressBlock(state.setupAddress)}
       ${state.qr ? `<img class="qr" src="${state.qr}" alt="QR code of the exit key address">` : ''}
