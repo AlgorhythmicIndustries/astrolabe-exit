@@ -311,7 +311,6 @@ async function createHarness(params: {
     connection,
     settings,
     destination,
-    escapeConfigBuffer,
     sends,
     offramps,
     sourceData,
@@ -319,8 +318,6 @@ async function createHarness(params: {
     filters,
     run,
     defaultSubmit,
-    escapeSigner,
-    feePayer,
   };
 }
 

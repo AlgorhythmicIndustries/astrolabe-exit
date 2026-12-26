@@ -25,26 +25,15 @@ import {
   type CompromiseResponseReport,
   type EscapeDestinationDecision,
   type ResponseContext,
-  type ResponseOperation,
-  type ResponseOperationStatus,
   type ResponsePhase,
-  type ResponseSubmit,
   type RunCompromiseResponseParams,
-  type SolSweepSnapshot,
-  type TokenSweepSnapshot,
 } from './responseTypes.js';
 
 export {
   TOKEN_2022_PROGRAM_ID,
   type CompromiseResponseReport,
   type EscapeDestinationDecision,
-  type ResponseOperation,
-  type ResponseOperationStatus,
   type ResponsePhase,
-  type ResponseSubmit,
-  type RunCompromiseResponseParams,
-  type SolSweepSnapshot,
-  type TokenSweepSnapshot,
 };
 
 /**
