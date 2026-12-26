@@ -4,7 +4,7 @@ Independent escape-only withdrawal tooling for `astrolabe-program-v2`.
 
 This CLI does not call Astrolabe backend APIs and does not use the Astrolabe frontend or fee payer. It reads public Solana RPC, derives the `EscapeConfig` and smart-account PDAs locally, builds only the direct escape instructions, and signs with a portable Ed25519 key that has the on-chain `Escape` permission.
 
-Instruction and pending-account layouts are handwritten in `src/lib.ts` and `src/pending.ts`. `@astrolabe/program-v2-sdk` is a `devDependency` used by `npm test` as the Codama/layout parity oracle. Do not promote it to a runtime dependency. `./scripts/test-money-path.py` already runs `cd astrolabe-exit-cli && npm test`.
+Instruction and pending-account layouts are handwritten in `src/lib.ts` and `src/pending.ts`. `@astrolabe/program-v2-sdk` is a `devDependency` used by `npm test` as the Codama/layout parity oracle. Do not promote it to a runtime dependency. `./scripts/test-money-path.py` already runs `cd astrolabe-exit/cli && npm test`.
 
 ## Build
 

@@ -23,7 +23,7 @@
     "commander": "^15.0.0"
   },
   "devDependencies": {
-    "@astrolabe/program-v2-sdk": "file:../astrolabe-program-v2/sdk",
+    "@astrolabe/program-v2-sdk": "file:../../astrolabe-program-v2/sdk",
     "@solana/program-client-core": "8.7.0",
     "@types/node": "^25.9.1",
     "tsx": "^4.22.3",

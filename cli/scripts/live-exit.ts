@@ -13,16 +13,16 @@ import { join } from 'node:path';
 import { generateKeyPair, getAddressEncoder, type Address } from '@solana/kit';
 import { createSignerFromKeyPair } from '@solana/kit';
 import { keypairFromFile } from '../src/keypair.js';
-import { airdrop, rpc, sendTx } from '../../astrolabe-program-v2/sdk/tests/helpers/common.js';
-import { createEd25519SmartAccount } from '../../astrolabe-program-v2/sdk/tests/helpers/smartAccount.js';
+import { airdrop, rpc, sendTx } from '../../../astrolabe-program-v2/sdk/tests/helpers/common.js';
+import { createEd25519SmartAccount } from '../../../astrolabe-program-v2/sdk/tests/helpers/smartAccount.js';
 import {
   stripProgramPlaceholderAccounts,
   warpEscapeActivationToPast,
-} from '../../astrolabe-program-v2/sdk/tests/helpers/escape.js';
-import { fundTokenAccount } from '../../astrolabe-program-v2/sdk/tests/helpers/surfpool.js';
-import { getAddSignerAsAuthorityInstruction } from '../../astrolabe-program-v2/sdk/src/generated/instructions/addSignerAsAuthority.js';
-import { patchInstructionData } from '../../astrolabe-program-v2/sdk/src/instructionPatch.js';
-import { withProgramAddress } from '../../astrolabe-program-v2/sdk/src/programAddress.js';
+} from '../../../astrolabe-program-v2/sdk/tests/helpers/escape.js';
+import { fundTokenAccount } from '../../../astrolabe-program-v2/sdk/tests/helpers/surfpool.js';
+import { getAddSignerAsAuthorityInstruction } from '../../../astrolabe-program-v2/sdk/src/generated/instructions/addSignerAsAuthority.js';
+import { patchInstructionData } from '../../../astrolabe-program-v2/sdk/src/instructionPatch.js';
+import { withProgramAddress } from '../../../astrolabe-program-v2/sdk/src/programAddress.js';
 import {
   LOCALNET_PROGRAM_ID,
   deriveAssociatedTokenAddress,
@@ -66,8 +66,8 @@ async function writeKeypair(path: string): Promise<Address> {
 }
 
 async function addEscapeSigner(settings: Address, escapeSigner: Address): Promise<void> {
-  const { loadKeypairSigner } = await import('../../astrolabe-program-v2/sdk/tests/helpers/common.js');
-  const { FEE_PAYER_KEYPAIR_PATH } = await import('../../astrolabe-program-v2/sdk/tests/helpers/paths.js');
+  const { loadKeypairSigner } = await import('../../../astrolabe-program-v2/sdk/tests/helpers/common.js');
+  const { FEE_PAYER_KEYPAIR_PATH } = await import('../../../astrolabe-program-v2/sdk/tests/helpers/paths.js');
   const admin = await loadKeypairSigner(FEE_PAYER_KEYPAIR_PATH);
   const raw = new Uint8Array(35);
   raw.set(new Uint8Array(getAddressEncoder().encode(escapeSigner)), 1);
