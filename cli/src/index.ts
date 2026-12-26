@@ -47,8 +47,6 @@ import {
   parseAccountIndices,
   parseAmount,
   parseEscapeConfig,
-  parseSettings,
-  parseSettingsHeader,
   warnInvalidEscapeSigners,
   type EscapeConfig,
   type PendingCancelKind,
@@ -574,9 +572,7 @@ program
       escapeSigner: options.adminSigner,
       feePayer: options.feePayer,
     });
-    const settingsAccount = await context.exitRpc.getAccountInfo(context.settings);
-    if (!settingsAccount) throw new Error(`Settings account not found: ${context.settings}`);
-    const header = parseSettingsHeader(Buffer.from(settingsAccount.data));
+    const { header } = await fetchSettings(context.exitRpc, context.settings);
     if (header.compromiseLocked) {
       throw new Error('The account is compromise-locked; destination changes are refused until it is unlocked.');
     }
