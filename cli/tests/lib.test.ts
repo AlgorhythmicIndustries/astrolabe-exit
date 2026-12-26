@@ -75,6 +75,7 @@ import {
   parseAccountIndices,
   parseAmount,
   parseEscapeConfig,
+  parseRentSponsor,
   parseSettings,
   parseSettingsHeader,
   warnInvalidEscapeSigners,
@@ -293,6 +294,17 @@ describe('settings account golden layout', () => {
         canEscape: false,
       },
     ]);
+  });
+
+  it('reads the rent sponsor after the signers, and accounts without one', () => {
+    const signer = testAddress(1);
+    const older = settingsFixture([{ keyType: 0, identity: signer, permissions: PERMISSION_ESCAPE }]);
+    const sponsor = testAddress(7);
+    const newer = Buffer.concat([older, Buffer.from(addressBytes(sponsor))]);
+    expect(parseRentSponsor(older)).toBeNull();
+    expect(parseRentSponsor(newer)).toBe(sponsor);
+    expect(parseSettings(newer)).toEqual(parseSettings(older));
+    expect(() => parseSettings(newer.subarray(0, -1))).toThrow('Unexpected settings account length');
   });
 
   it('rejects the wrong discriminator and inconsistent signer count', () => {
@@ -773,6 +785,39 @@ describe('execute-escape instruction parity with generated Codama builders', () 
     expect(
       withReclaim.accounts?.map((a, idx) => (idx === 2 ? { ...a, role: AccountRole.READONLY } : a)),
     ).toEqual(withoutReclaim.accounts);
+  });
+
+  it('lists the rent sponsor only when a classic account can be closed', () => {
+    const base = {
+      programId: DEFAULT_PROGRAM_ID,
+      settings,
+      escapeConfig,
+      smartAccount,
+      escapeSigner,
+      sourceToken,
+      destinationToken,
+      mint,
+      tokenProgram: TOKEN_PROGRAM_ID,
+      accountIndex,
+      accountBump,
+      amount,
+      reclaimRent: true,
+    };
+    const rentSponsor = testAddress(77);
+    const older = buildExecuteEscapeTokenInstruction({ ...base, rentSponsor: null });
+    const newer = buildExecuteEscapeTokenInstruction({ ...base, rentSponsor });
+    expect(newer.accounts).toEqual([
+      ...(older.accounts ?? []),
+      { address: rentSponsor, role: AccountRole.WRITABLE },
+      { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
+    ]);
+    expect(
+      buildExecuteEscapeTokenInstruction({
+        ...base,
+        rentSponsor,
+        tokenProgram: 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb' as Address,
+      }).accounts,
+    ).toHaveLength(9);
   });
 });
 

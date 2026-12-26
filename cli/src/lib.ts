@@ -33,9 +33,11 @@ import {
   SETTINGS_COMPROMISE_LOCK_OFFSET,
   SETTINGS_DISCRIMINATOR,
   SETTINGS_HEADER_LEN,
+  SETTINGS_RENT_SPONSOR_LEN,
   SETTINGS_SIGNER_LEN,
   SYSTEM_PROGRAM_ADDRESS,
   TOKEN_ACCOUNT_OWNER_OFFSET,
+  TOKEN_PROGRAM_ID,
   writeU64Le,
 } from './constants.js';
 import type { ExitRpc } from './rpc.js';
@@ -84,6 +86,7 @@ export async function fetchSettings(
 ): Promise<{
   signers: SettingsSigner[];
   header: { compromiseLocked: boolean; eeConfigured: boolean };
+  rentSponsor: Address | null;
 }> {
   const settingsAccount = await connection.getAccountInfo(settings);
   if (!settingsAccount) {
@@ -93,6 +96,7 @@ export async function fetchSettings(
   return {
     signers: parseSettings(raw),
     header: parseSettingsHeader(raw),
+    rentSponsor: parseRentSponsor(raw),
   };
 }
 
@@ -151,19 +155,33 @@ export function buildCancelEscapeDestinationInstruction(params: {
   );
 }
 
-export function parseSettings(data: Buffer): SettingsSigner[] {
+/** End of the signer list. Accounts created since the program recorded it have a rent sponsor after it. */
+function settingsSignersEnd(data: Buffer): number {
   if (data.length < SETTINGS_HEADER_LEN + 4 || data[0] !== SETTINGS_DISCRIMINATOR) {
     throw new Error('Account is not an Astrolabe settings account.');
   }
   const signerCount = data.readUInt32LE(SETTINGS_HEADER_LEN);
-  const expectedLen = SETTINGS_HEADER_LEN + 4 + signerCount * SETTINGS_SIGNER_LEN;
-  if (data.length !== expectedLen) {
-    throw new Error(`Unexpected settings account length ${data.length}; expected ${expectedLen}.`);
+  const end = SETTINGS_HEADER_LEN + 4 + signerCount * SETTINGS_SIGNER_LEN;
+  if (data.length !== end && data.length !== end + SETTINGS_RENT_SPONSOR_LEN) {
+    throw new Error(`Unexpected settings account length ${data.length}; expected ${end}.`);
   }
+  return end;
+}
 
+/**
+ * The wallet that paid for the account's creation. Closing a swept token
+ * account pays it the rent, so the sweep must list it. Older accounts have none.
+ */
+export function parseRentSponsor(data: Buffer): Address | null {
+  const end = settingsSignersEnd(data);
+  return data.length === end ? null : addressFromBytes(data.subarray(end));
+}
+
+export function parseSettings(data: Buffer): SettingsSigner[] {
+  const end = settingsSignersEnd(data);
   const signers: SettingsSigner[] = [];
   let offset = SETTINGS_HEADER_LEN + 4;
-  for (let i = 0; i < signerCount; i += 1) {
+  while (offset < end) {
     const keyType = data[offset];
     const key = data.subarray(offset + 1, offset + 34);
     const permissionsMask = data[offset + 34];
@@ -415,6 +433,8 @@ export function buildExecuteEscapeTokenInstruction(params: {
   emergencyExitState?: Address;
   /** Mark the smart account writable so a full classic sweep can close the source and return its rent. */
   reclaimRent?: boolean;
+  /** {@link parseRentSponsor}: receives the closed source's rent. */
+  rentSponsor?: Address | null;
 }): Instruction {
   assertValidAccountIndex(params.accountIndex);
   assertValidAccountIndex(params.accountBump, 'accountBump');
@@ -430,6 +450,12 @@ export function buildExecuteEscapeTokenInstruction(params: {
       meta(params.mint, AccountRole.READONLY),
       meta(params.tokenProgram, AccountRole.READONLY),
       meta(params.emergencyExitState ?? SYSTEM_PROGRAM_ADDRESS, AccountRole.READONLY),
+      ...(params.rentSponsor && params.reclaimRent && params.tokenProgram === TOKEN_PROGRAM_ID
+        ? [
+            meta(params.rentSponsor, AccountRole.WRITABLE),
+            meta(SYSTEM_PROGRAM_ADDRESS, AccountRole.READONLY),
+          ]
+        : []),
     ],
     Buffer.concat([
       Buffer.from([DISCRIMINATOR_EXECUTE_ESCAPE_TOKEN, params.accountIndex, params.accountBump]),

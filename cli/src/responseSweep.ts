@@ -281,6 +281,7 @@ async function sweepTokens(context: ResponseContext, sweep: SweepTarget): Promis
         amount: 0n,
         emergencyExitState: sweep.emergencyExitState,
         reclaimRent: true,
+        rentSponsor: context.rentSponsor,
       });
       const signature = await params.submit(
         token.rentOnly

@@ -8,6 +8,7 @@ import {
   deriveEscapeConfig,
   deriveSmartAccount,
   enumeratePendingActivity,
+  parseRentSponsor,
   parseSettings,
   parseSettingsHeader,
   type EnumeratedPendingOfframp,
@@ -82,6 +83,7 @@ async function loadResponseContext(params: RunCompromiseResponseParams): Promise
   const settingsData = Buffer.from(settingsInfo.data);
   assertEd25519EscapeSigner(parseSettings(settingsData), params.escapeSigner.address);
   const header = parseSettingsHeader(settingsData);
+  const rentSponsor = parseRentSponsor(settingsData);
   const activity = await enumeratePendingActivity(params.connection, params.programId, params.settings);
   const accountIndices = normalizeIndices([
     ...initialIndices,
@@ -132,7 +134,7 @@ async function loadResponseContext(params: RunCompromiseResponseParams): Promise
   };
   await persist();
 
-  return { params, report, attempt, header, activity, clock, sweepHold: null, persist, record };
+  return { params, report, attempt, header, rentSponsor, activity, clock, sweepHold: null, persist, record };
 }
 
 async function readCompromiseLocked(context: ResponseContext): Promise<boolean> {

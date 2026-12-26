@@ -136,15 +136,16 @@ async function fetchSettingsAndEscapeConfig(
   config: EscapeConfig;
   signers: SettingsSigner[];
   header: { compromiseLocked: boolean; eeConfigured: boolean };
+  rentSponsor: Address | null;
 }> {
-  const [{ signers, header }, { escapeConfig, config }] = await Promise.all([
+  const [{ signers, header, rentSponsor }, { escapeConfig, config }] = await Promise.all([
     fetchSettings(connection, settings),
     fetchOptionalEscapeConfig(connection, settings, programId),
   ]);
   if (!config) {
     throw new Error(`Escape config account not found: ${escapeConfig}`);
   }
-  return { escapeConfig, config, signers, header };
+  return { escapeConfig, config, signers, header, rentSponsor };
 }
 
 /**
@@ -157,8 +158,9 @@ async function loadEscapeTarget(context: EscapeContext, accountIndex: number): P
   smartAccount: Address;
   accountBump: number;
   emergencyExitState: Address | undefined;
+  rentSponsor: Address | null;
 }> {
-  const { escapeConfig, config, signers, header } =
+  const { escapeConfig, config, signers, header, rentSponsor } =
     await fetchSettingsAndEscapeConfig(context.exitRpc, context.settings, context.programId);
   warnInvalidEscapeSigners(signers);
   assertEd25519EscapeSigner(signers, context.escapeSigner.address);
@@ -175,6 +177,7 @@ async function loadEscapeTarget(context: EscapeContext, accountIndex: number): P
     emergencyExitState: header.eeConfigured
       ? await deriveEmergencyExitState(context.settings, context.programId)
       : undefined,
+    rentSponsor,
   };
 }
 
@@ -554,6 +557,7 @@ program
       amount: parseAmount(options.amount),
       emergencyExitState: target.emergencyExitState,
       reclaimRent: true,
+      rentSponsor: target.rentSponsor,
     });
     await sendOrPrint(context, instruction, options.dryRun);
   });

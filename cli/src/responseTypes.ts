@@ -138,6 +138,7 @@ export type ResponseContext = {
   report: CompromiseResponseReport;
   attempt: number;
   header: SettingsHeader;
+  rentSponsor: Address | null;
   activity: PendingActivity;
   clock: () => Date;
   /** Set when sweeping could promote a pending escape destination nobody vouched for. */
