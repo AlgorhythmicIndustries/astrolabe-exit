@@ -99,7 +99,12 @@ export function parseAmount(value: string | undefined): bigint {
   if (!value || value === 'all') {
     return 0n;
   }
-  return BigInt(value);
+  const amount = BigInt(value);
+  // The program reads 0 as "everything", which only `all` may ask for.
+  if (amount <= 0n) {
+    throw new Error('Amount must be greater than 0; use "all" to sweep everything.');
+  }
+  return amount;
 }
 
 export function assertValidAccountIndex(accountIndex: number, label = 'accountIndex'): number {

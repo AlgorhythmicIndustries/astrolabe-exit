@@ -207,6 +207,7 @@ async function createHarness(params: {
   locked?: boolean;
   pendingDestination?: Address;
   pendingActivationTs?: bigint;
+  smartLamports?: number;
 }) {
   const escapeSigner = await generateKeyPairSigner();
   const feePayer = await generateKeyPairSigner();
@@ -237,7 +238,7 @@ async function createHarness(params: {
   const sourceToken = await deriveAssociatedTokenAddress(smart, mint, TOKEN_PROGRAM_ID);
   const sourceData = tokenData(mint, smart, params.withToken === false ? 0n : 300n);
   let sourceClosed = false;
-  let smartLamports = 2_000;
+  let smartLamports = params.smartLamports ?? 2_000;
   const phases: ResponsePhase[] = [];
   const filters: unknown[] = [];
 
@@ -254,6 +255,7 @@ async function createHarness(params: {
     getAccountInfo: async (accountAddress) => {
       if (accountAddress === settings) return account(settingsBuffer);
       if (accountAddress === escapeConfig) return account(escapeConfigBuffer);
+      if (accountAddress === smart && smartLamports === 0) return null;
       if (accountAddress === smart) return account(Buffer.alloc(0), DEFAULT_PROGRAM_ID, smartLamports);
       if (accountAddress === sourceToken) {
         return sourceClosed ? null : account(sourceData, TOKEN_PROGRAM_ID);
@@ -542,6 +544,34 @@ describe('lock-first compromise response', () => {
         expect.objectContaining({ phase: 'sweep-sol', status: 'already-complete' }),
       ]),
     );
+  });
+});
+
+describe('sweep coverage', () => {
+  it('sweeps tokens from a smart account that holds no SOL', async () => {
+    const harness = await createHarness({ sendCount: 0, offrampCount: 0, smartLamports: 0 });
+    const report = await harness.run();
+    expect(harness.phases).toContain('sweep-token');
+    expect(report.outcome).toBe('complete');
+  });
+
+  it('is not complete when that token sweep fails', async () => {
+    const harness = await createHarness({ sendCount: 0, offrampCount: 0, smartLamports: 0 });
+    const report = await harness.run({
+      submit: async (instructions, context) => {
+        if (context.phase === 'sweep-token') throw new Error('sweep refused');
+        return harness.defaultSubmit(instructions, context);
+      },
+    });
+    expect(report.outcome).toBe('partial');
+  });
+
+  it('sweeps the account indices of the resumed report again', async () => {
+    const harness = await createHarness({ sendCount: 0, offrampCount: 0 });
+    const first = await harness.run();
+    const second = await harness.run({ resumeReport: { ...first, accountIndices: [0, 3] } });
+    expect(second.accountIndices).toEqual([0, 3]);
+    expect(second.sweeps.sol.map(({ accountIndex }) => accountIndex)).toEqual([0, 3]);
   });
 });
 

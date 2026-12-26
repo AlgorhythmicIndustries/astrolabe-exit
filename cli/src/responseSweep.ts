@@ -196,16 +196,11 @@ export async function runSweepPhases(context: ResponseContext): Promise<void> {
       }
       continue;
     }
-    if (!smartInfo) {
-      await record('sweep-sol', smartAccount, 'already-complete', {
-        detail: { accountIndex, reason: 'smart-account-absent' },
-      });
-      continue;
-    }
-
+    // An account holding 0 SOL does not exist on-chain but can still own tokens,
+    // and closing those can return rent to it, so both sweeps always run.
     const sweep = { escapeConfig, destination, emergencyExitState, smartAccount, accountIndex, accountBump };
     await sweepTokens(context, sweep);
-    await sweepSol(context, { ...sweep, smartAccountDataLength: smartInfo.data.length });
+    await sweepSol(context, { ...sweep, smartAccountDataLength: smartInfo?.data.length ?? 0 });
   }
 }
 

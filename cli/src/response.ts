@@ -80,7 +80,11 @@ async function loadResponseContext(params: RunCompromiseResponseParams): Promise
   const startedAt = clock().toISOString();
   if (params.resumeReport) validateResume(params.resumeReport, params.settings, params.programId);
   const attempt = (params.resumeReport?.attempt ?? 0) + 1;
-  const initialIndices = normalizeIndices(params.accountIndices.length ? params.accountIndices : [0]);
+  const initialIndices = normalizeIndices([
+    ...(params.accountIndices.length ? params.accountIndices : [0]),
+    // A pending record cancelled earlier no longer reveals its account index.
+    ...(params.resumeReport?.accountIndices ?? []),
+  ]);
 
   const settingsInfo = await params.connection.getAccountInfo(params.settings);
   if (!settingsInfo || settingsInfo.owner !== params.programId) {

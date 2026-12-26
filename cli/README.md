@@ -96,8 +96,8 @@ npm start -- respond \
 ```
 
 Use `--account-indices 0,1` when the settings PDA controls more than the
-default smart-account index. Any indices discovered in pending state are added
-automatically. Transactions are intentionally small legacy transactions; the
+default smart-account index. Any indices discovered in pending state, and the
+indices of a resumed report, are added automatically. Transactions are intentionally small legacy transactions; the
 workflow does not require address lookup tables.
 
 ## Escape SOL

@@ -386,6 +386,8 @@ describe('amounts, ATA checks, and PDA derivation', () => {
     expect(parseAmount(undefined)).toBe(0n);
     expect(parseAmount('all')).toBe(0n);
     expect(parseAmount('42')).toBe(42n);
+    expect(() => parseAmount('0')).toThrow('greater than 0');
+    expect(() => parseAmount('-1')).toThrow('greater than 0');
   });
 
   it('parses comma-separated account indices from 0 to 255', () => {
