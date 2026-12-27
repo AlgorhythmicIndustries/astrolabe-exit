@@ -369,7 +369,7 @@ const screens = {
     return `${pageHeader()}
       ${state.flash ? `<div class="note calm" role="status"><strong>${esc(state.flash)}</strong></div>` : ''}
       <h1>Add your exit key to Astrolabe</h1>
-      <p class="lead">Astrolabe needs to know this exit key is yours. In Astrolabe, open <strong>Settings</strong>. Under <strong>Account recovery setup</strong>, find <strong>Exit key</strong>. Paste this exit key, choose <strong>Add exit key</strong> and confirm with your passkey. Then, in the same place, set your safe wallet and choose <strong>Set safe wallet</strong>. This is not your Recovery Address: never paste the exit key there.</p>
+      <p class="lead">Astrolabe needs to know this exit key is yours. In Astrolabe, open <strong>Settings</strong> and turn on <strong>Advanced features</strong> (in <strong>Advanced Settings</strong>). Then, under <strong>Account recovery setup</strong>, find <strong>Exit key</strong>. Paste this exit key, choose <strong>Add exit key</strong> and confirm with your passkey. Then, in the same place, set your safe wallet and choose <strong>Set safe wallet</strong>. This is not your Recovery Address: never paste the exit key there.</p>
       <h2>Your exit key</h2>
       ${addressBlock(state.setupAddress)}
       ${state.qr ? `<img class="qr" src="${state.qr}" alt="QR code of the exit key address">` : ''}

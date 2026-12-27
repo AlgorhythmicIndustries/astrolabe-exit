@@ -57,7 +57,9 @@ are unique by then), pasting all 12 into the first box fills them all, and a
 misspelled word is named by number and focused.
 
 **Step 3 in Astrolabe.** In the web app, Settings → **Account recovery
-setup** has an **Exit key** section
+setup** has an **Exit key** section. It appears once **Advanced features** is
+on (Advanced Settings), or whenever the account already has an exit key or
+safe wallet, or the page is opened from a security email's link
 (`astrolabe-frontend/src/app/(authenticated)/settings/ExitKeySettings.tsx`):
 
 1. **Exit key.** Paste the address this app shows, choose **Add exit key**,
