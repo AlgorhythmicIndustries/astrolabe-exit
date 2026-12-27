@@ -1,9 +1,16 @@
-# Builds a release with scripts/release/reproduce.sh, the same script anyone
-# can run to rebuild it, then signs where it came from with a GitHub build
-# provenance attestation and attaches everything to a draft release.
+# Builds a release and attaches it to a draft GitHub release.
+#
+# linux    The reproducible build: scripts/release/reproduce.sh, the same
+#          script anyone can run to rebuild it byte for byte.
+# mac      Signed with Apple Developer ID and notarized. Runs only when the
+#          repo variable SIGN_MAC is 'true' (see docs/signing.md).
+# windows  Signed with Azure Trusted Signing. Runs only when the repo
+#          variable SIGN_WINDOWS is 'true'.
+# release  Checks the signed files hold exactly the reproducible app code,
+#          signs build provenance for every file and drafts the release.
 #
 # Check a downloaded file:
-#   gh attestation verify astrolabe-exit-<version>.AppImage --repo AlgorhythmicIndustries/astrolabe-exit
+#   gh attestation verify <file> --repo AlgorhythmicIndustries/astrolabe-exit
 name: release
 
 on:
@@ -16,10 +23,6 @@ permissions:
 jobs:
   linux:
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write      # draft release
-      id-token: write      # Sigstore signing identity for the attestation
-      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -33,14 +36,183 @@ jobs:
       - name: Build (reproducible)
         run: scripts/release/reproduce.sh "$GITHUB_SHA" "$RUNNER_TEMP/out"
 
-      - name: Sign build provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          subject-path: |
+          name: linux
+          if-no-files-found: error
+          path: |
             ${{ runner.temp }}/out/*.AppImage
             ${{ runner.temp }}/out/app.asar
             ${{ runner.temp }}/out/release-manifest.json
             ${{ runner.temp }}/out/SHA256SUMS
+
+  mac:
+    needs: linux
+    if: vars.SIGN_MAC == 'true'
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.23.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux
+          path: ${{ runner.temp }}/linux
+
+      - name: Build, sign and notarize
+        env:
+          # Developer ID Application certificate (.p12, base64) and its password.
+          CSC_LINK: ${{ secrets.MAC_CERT_P12_BASE64 }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+          # App Store Connect API key for notarization.
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          export APPLE_API_KEY="$RUNNER_TEMP/AuthKey.p8"
+          printf '%s' "$APPLE_API_KEY_P8" > "$APPLE_API_KEY"
+          export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          (cd cli && npm ci --omit=dev --ignore-scripts)
+          cd desktop
+          npm ci --ignore-scripts
+          npm run build
+          npx electron-builder --mac dmg --universal --publish never
+          dmg=$(ls dist/*.dmg)
+          # Notarize and staple the disk image too, so it opens offline.
+          xcrun notarytool submit "$dmg" --key "$APPLE_API_KEY" \
+            --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" --wait
+          xcrun stapler staple "$dmg"
+          rm -f "$APPLE_API_KEY"
+
+      - name: Check the signed app
+        run: |
+          dmg=$(ls desktop/dist/*.dmg)
+          mnt="$RUNNER_TEMP/dmg"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mnt" "$dmg"
+          app="$mnt/Astrolabe Exit.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          spctl --assess --type execute --verbose "$app"
+          xcrun stapler validate "$dmg"
+          publisher=$(codesign -dv --verbose=2 "$app" 2>&1 | sed -n 's/^Authority=//p' | head -1)
+          node scripts/release/signed-entry.mjs mac "$dmg" "$app/Contents/Resources/app.asar" \
+            "$RUNNER_TEMP/linux/app.asar" "$publisher" "$RUNNER_TEMP/mac.json"
+          hdiutil detach "$mnt"
+          mkdir "$RUNNER_TEMP/mac" && mv "$dmg" "$RUNNER_TEMP/mac.json" "$RUNNER_TEMP/mac/"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac
+          if-no-files-found: error
+          path: ${{ runner.temp }}/mac/
+
+  windows:
+    needs: linux
+    if: vars.SIGN_WINDOWS == 'true'
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.23.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux
+          path: ${{ runner.temp }}/linux
+
+      - name: Build and sign
+        env:
+          # Microsoft Entra app registration allowed to sign with the profile.
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          WIN_PUBLISHER: ${{ vars.WIN_PUBLISHER }}
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+        run: |
+          export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          (cd cli && npm ci --omit=dev --ignore-scripts)
+          cd desktop
+          npm ci --ignore-scripts
+          npm run build
+          npx electron-builder --win nsis --x64 --publish never \
+            -c.win.azureSignOptions.publisherName="$WIN_PUBLISHER" \
+            -c.win.azureSignOptions.endpoint="$AZURE_SIGNING_ENDPOINT" \
+            -c.win.azureSignOptions.codeSigningAccountName="$AZURE_SIGNING_ACCOUNT" \
+            -c.win.azureSignOptions.certificateProfileName="$AZURE_SIGNING_PROFILE"
+
+      - name: Check the signatures
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem desktop/dist/*.exe) + @(Get-Item 'desktop/dist/win-unpacked/Astrolabe Exit.exe')
+          foreach ($f in $files) {
+            $sig = Get-AuthenticodeSignature $f.FullName
+            if ($sig.Status -ne 'Valid') { throw "$($f.Name) signature: $($sig.Status)" }
+          }
+          $publisher = (Get-AuthenticodeSignature $files[0].FullName).SignerCertificate.GetNameInfo('SimpleName', $false)
+          "PUBLISHER=$publisher" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - name: Check the app code inside the installer
+        run: |
+          exe=$(ls desktop/dist/*.exe)
+          7z x -y -o"$RUNNER_TEMP/nsis" "$exe" > /dev/null
+          for payload in "$RUNNER_TEMP"/nsis/'$PLUGINSDIR'/app-*.7z; do
+            7z x -y -o"$RUNNER_TEMP/app" "$payload" > /dev/null
+          done
+          node scripts/release/signed-entry.mjs windows "$exe" "$RUNNER_TEMP/app/resources/app.asar" \
+            "$RUNNER_TEMP/linux/app.asar" "$PUBLISHER" "$RUNNER_TEMP/windows.json"
+          mkdir "$RUNNER_TEMP/windows" && mv "$exe" "$RUNNER_TEMP/windows.json" "$RUNNER_TEMP/windows/"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          if-no-files-found: error
+          path: ${{ runner.temp }}/windows/
+
+  release:
+    needs: [linux, mac, windows]
+    # Signed builds are optional: skipped jobs are fine, failed ones stop the release.
+    if: >-
+      always() && needs.linux.result == 'success' &&
+      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write      # draft release
+      id-token: write      # Sigstore signing identity for the attestation
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/artifacts
+
+      - name: Collect release files
+        run: |
+          a="$RUNNER_TEMP/artifacts" out="$RUNNER_TEMP/out"
+          mkdir "$out" && cp "$a"/linux/* "$out/"
+          entries=()
+          for p in mac windows; do
+            [ -f "$a/$p/$p.json" ] || continue
+            entries+=("$a/$p/$p.json")
+            find "$a/$p" -type f ! -name "$p.json" -exec cp {} "$out/" \;
+          done
+          node scripts/release/merge-signed.mjs "$out" "${entries[@]}"
+          ls -l "$out"
+
+      - name: Sign build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/out/*
 
       - name: Draft release
         env:
@@ -49,5 +221,5 @@ jobs:
           cd "$RUNNER_TEMP/out"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft \
             --title "Astrolabe Exit $GITHUB_REF_NAME" \
-            --notes "Built by scripts/release/reproduce.sh from $GITHUB_SHA. Rebuild it yourself and compare SHA256SUMS, or check where it came from with: gh attestation verify <file> --repo $GITHUB_REPOSITORY" \
-            ./*.AppImage app.asar release-manifest.json SHA256SUMS
+            --notes "Built from $GITHUB_SHA. The Linux AppImage and app.asar rebuild byte for byte with scripts/release/reproduce.sh: compare SHA256SUMS. Signed Mac and Windows files (if any, see SHA256SUMS-signed) hold that same app.asar. Check where any file came from with: gh attestation verify <file> --repo $GITHUB_REPOSITORY" \
+            ./*

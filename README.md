@@ -56,6 +56,13 @@ runtime against Electron's published SHA-256 sums.
 | `app.asar` | The app's own code, the same on every platform |
 | `release-manifest.json` | Commit, build environment and SHA-256 of each file |
 | `SHA256SUMS` | The same fingerprints, for `sha256sum -c` |
+| `astrolabe-exit-<version>.dmg`, `astrolabe-exit-setup-<version>.exe` | Signed Mac and Windows apps, once signing is set up ([docs/signing.md](docs/signing.md)) |
+| `SHA256SUMS-signed` | Their fingerprints |
+
+Signed files can't be rebuilt byte for byte, because the signature holds a
+timestamp. Instead, the release only goes out if the `app.asar` inside each
+signed file is exactly the reproducible one; [docs/signing.md](docs/signing.md)
+shows how to check that yourself.
 
 **Check where a file came from.** GitHub signs a build provenance
 attestation for each release file (Sigstore, recorded in its public log):

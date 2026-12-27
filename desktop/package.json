@@ -48,13 +48,14 @@
       "target": [
         "dmg"
       ],
-      "hardenedRuntime": true
+      "hardenedRuntime": true,
+      "artifactName": "astrolabe-exit-${version}.${ext}"
     },
     "win": {
       "target": [
-        "nsis",
-        "portable"
-      ]
+        "nsis"
+      ],
+      "artifactName": "astrolabe-exit-setup-${version}.${ext}"
     },
     "electronLanguages": [
       "en-US"
