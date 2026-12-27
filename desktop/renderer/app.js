@@ -12,12 +12,28 @@ const api = window.exit;
 const root = document.getElementById('app');
 
 const ICON = {
+  mail: '<svg viewBox="0 0 48 48" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="11" width="36" height="26" rx="3"/><path d="M7 13l17 13 17-13"/></svg>',
+  wallet: '<svg viewBox="0 0 48 48" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><path d="M38 16V11a3 3 0 0 0-3-3H10a4 4 0 0 0 0 8h28a3 3 0 0 1 3 3v6"/><path d="M6 12v24a4 4 0 0 0 4 4h28a3 3 0 0 0 3-3v-6"/><path d="M43 25v8H34a4 4 0 0 1 0-8z"/></svg>',
   exit: '<svg viewBox="0 0 48 48" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6H8v36h12"/><path d="M18 24h24"/><path d="M33 15l9 9-9 9"/></svg>',
   freeze: '<svg viewBox="0 0 32 32" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M16 3v26M4.7 9.5l22.6 13M4.7 22.5l22.6-13"/><path d="M12 5l4 4 4-4M12 27l4-4 4 4"/></svg>',
   unfreeze: '<svg viewBox="0 0 32 32" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="14" width="20" height="14" rx="2"/><path d="M11 14V9a5 5 0 0 1 9.6-2"/></svg>',
   check: '<svg viewBox="0 0 40 40" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 21l8 8 16-17"/></svg>',
   key: '<svg viewBox="0 0 48 48" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="15" cy="24" r="8"/><path d="M23 24h20M37 24v7M43 24v5"/></svg>',
 };
+
+/**
+ * The route this app takes: your exit key, straight to your safe wallet, with
+ * no Astrolabe in between. The web app draws the same picture; Emergency Exit's
+ * has Astrolabe in the middle.
+ */
+function route() {
+  return `<div class="route" role="img" aria-label="Your exit key goes straight to your safe wallet, without Astrolabe.">
+    <span class="node key">${ICON.key}<small>Your exit key</small></span>
+    <span class="arrow"><i></i><small>without Astrolabe</small></span>
+    <span class="node">${ICON.wallet}<small>Safe wallet</small></span>
+  </div>`;
+}
+const eeMark = `<span class="ee-mark">${ICON.mail}</span>`;
 
 const state = {
   screen: 'welcome',
@@ -221,7 +237,7 @@ async function single(promise, busyText, doneText) {
 // ---------------------------------------------------------------- screens
 
 function pageHeader(right = '') {
-  return `<div class="top"><span class="name">Astrolabe Exit</span>${right}</div>`;
+  return `<div class="top"><span class="name"><span class="mark-key">${ICON.key}</span>Astrolabe Exit</span>${right}</div>`;
 }
 
 function errorBox() {
@@ -289,6 +305,7 @@ const screens = {
     return `${pageHeader()}
       <h1>Create your exit key</h1>
       <p class="lead">Your exit key lets you move your money out of Astrolabe on your own, even if the Astrolabe website and app stop working.</p>
+      ${route()}
       <div class="note calm"><strong>It can only send money to your safe wallet</strong><p>Your safe wallet is a wallet you own, outside Astrolabe. Even someone who steals your exit key cannot send your money anywhere else.</p></div>
       <h2>What you will do</h2>
       <ol class="steps">
@@ -369,6 +386,7 @@ const screens = {
     return `${pageHeader()}
       ${state.flash ? `<div class="note calm" role="status"><strong>${esc(state.flash)}</strong></div>` : ''}
       <h1>Add your exit key to Astrolabe</h1>
+      ${route()}
       <p class="lead">Astrolabe needs to know this exit key is yours. In Astrolabe, open <strong>Settings</strong> and turn on <strong>Advanced features</strong> (in <strong>Advanced Settings</strong>). Then, under <strong>Account recovery setup</strong>, find <strong>Exit key</strong>. Paste this exit key, choose <strong>Add exit key</strong> and confirm with your passkey. Then, in the same place, set your safe wallet and choose <strong>Set safe wallet</strong>. This is not your Recovery Address: never paste the exit key there.</p>
       <h2>Your exit key</h2>
       ${addressBlock(state.setupAddress)}
@@ -450,13 +468,13 @@ const screens = {
     const ee = view.emergencyExit;
     let eeSection = '';
     if (ee && ee.status === 'pending' && ee.cancellable) {
-      eeSection = `<div class="note bad"><strong>An Emergency Exit is under way</strong><p>It was started ${ee.startedAt ? `on ${esc(when(ee.startedAt))}` : 'recently'}. On ${esc(when(ee.cancelDeadline))} (${esc(fromNow(ee.cancelDeadline))}) it starts moving your money to the recovery address set up in Astrolabe. If you did not start it, stop it now.</p></div>
+      eeSection = `<div class="note bad"><strong>${eeMark}An Emergency Exit is under way</strong><p>It was started ${ee.startedAt ? `on ${esc(when(ee.startedAt))}` : 'recently'}. On ${esc(when(ee.cancelDeadline))} (${esc(fromNow(ee.cancelDeadline))}) it starts moving your money to the recovery address set up in Astrolabe. If you did not start it, stop it now.</p></div>
         <button class="second danger" data-action="cancel-ee"><span>Stop the Emergency Exit</span></button>
         <p class="explain">Your money stays where it is. You can still move it to your safe wallet afterwards.</p>`;
     } else if (ee && ee.blocksSweeps) {
-      eeSection = `<div class="note calm"><strong>An Emergency Exit is moving your money</strong><p>It sends your money to the recovery address set up in Astrolabe. Its waiting period has ended, so it can no longer be stopped, and this app cannot move money while it runs.</p></div>`;
+      eeSection = `<div class="note calm"><strong>${eeMark}An Emergency Exit is moving your money</strong><p>It sends your money to the recovery address set up in Astrolabe. Its waiting period has ended, so it can no longer be stopped, and this app cannot move money while it runs.</p></div>`;
     } else if (ee && ee.requestOpen && ee.cancellable) {
-      eeSection = `<div class="note"><strong>Someone asked for an Emergency Exit</strong><p>A request was opened ${ee.requestedAt ? `on ${esc(when(ee.requestedAt))}` : 'recently'}. Nothing has moved. If you did not ask for it, withdraw it.</p></div>
+      eeSection = `<div class="note"><strong>${eeMark}Someone asked for an Emergency Exit</strong><p>A request was opened ${ee.requestedAt ? `on ${esc(when(ee.requestedAt))}` : 'recently'}. Nothing has moved. If you did not ask for it, withdraw it.</p></div>
         <button class="second danger" data-action="cancel-ee"><span>Withdraw the Emergency Exit request</span></button>`;
     }
     const canMove = !(ee && ee.blocksSweeps) && ['set', 'first', 'changed', 'change-waiting'].includes(dest.kind) && (movable.length > 0 || queue.length > 0);
@@ -664,7 +682,7 @@ const screens = {
         <div class="row"><button class="plain" data-action="configure">Choose admin key and set up</button></div>
       </div></details>
 
-      <details class="section"${view.emergencyExit && view.emergencyExit.cancellable ? ' open' : ''}><summary>Emergency Exit</summary><div>
+      <details class="section"${view.emergencyExit && view.emergencyExit.cancellable ? ' open' : ''}><summary>${eeMark}Emergency Exit</summary><div>
         ${!view.emergencyExit ? '<p>Emergency Exit is not set up on this account.</p>'
           : view.emergencyExit.cancellable
             ? `<p>${view.emergencyExit.status === 'pending' ? `An Emergency Exit is waiting. It can be stopped until ${esc(when(view.emergencyExit.cancelDeadline))}.` : 'An Emergency Exit request is open.'}</p><div class="row"><button class="plain" data-action="cancel-ee">${view.emergencyExit.status === 'pending' ? 'Stop the Emergency Exit' : 'Withdraw the request'}</button></div>`

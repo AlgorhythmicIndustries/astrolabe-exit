@@ -389,3 +389,81 @@ textarea {
 /* Safe wallet choice: two equal options, each with its explanation. */
 .choices { margin: 28px 0 8px; }
 .choices .explain { margin-bottom: 20px; }
+
+/* The two ways out keep one symbol each, as on the web: the key in amber is
+   this app, the envelope in blue is Emergency Exit. Amber here is only the
+   key's own badge, never a warning box. */
+.mark-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5em;
+  height: 1.5em;
+  margin-right: 8px;
+  vertical-align: -0.4em;
+  border-radius: 50%;
+  background: var(--amber-wash);
+  color: var(--amber);
+}
+.mark-key svg { width: 1em; height: 1em; }
+.ee-mark {
+  display: inline-flex;
+  width: 1.1em;
+  height: 1.1em;
+  margin-right: 6px;
+  vertical-align: -0.15em;
+  color: var(--ice);
+}
+.ee-mark svg { width: 100%; height: 100%; }
+.route {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 8px 0 24px;
+  max-width: 420px;
+}
+.route .node {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 96px;
+  flex-shrink: 0;
+  text-align: center;
+}
+.route .node svg {
+  box-sizing: border-box;
+  width: 56px;
+  height: 56px;
+  padding: 13px;
+  border: 2px solid var(--line);
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--ink);
+}
+.route .node.key svg { border-color: var(--amber); background: var(--amber-wash); color: var(--amber); }
+.route small { font-size: 0.85rem; color: var(--ink-2); line-height: 1.2; }
+.route .arrow {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 27px;
+}
+.route .arrow i {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 2px;
+  background: var(--ink-2);
+}
+.route .arrow i::after {
+  content: "";
+  position: absolute;
+  right: -1px;
+  top: -5px;
+  border: 6px solid transparent;
+  border-left: 9px solid var(--ink-2);
+  border-right: 0;
+}
+.route .arrow small { margin-top: 6px; font-style: italic; }
