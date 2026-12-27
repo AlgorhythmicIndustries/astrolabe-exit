@@ -314,7 +314,7 @@ const screens = {
         <button class="second" data-action="go" data-to="words">${ICON.words}<span>Use my 12 backup words</span>${ICON.next}</button>
       </div>
       <div class="setup-callout">
-        <div><h2>First time here?</h2><p>Setup takes about 5 minutes.</p></div>
+        <div><h2>First time here?</h2><p>Setup takes about 5 minutes. Check this copy in Astrolabe Settings first.</p></div>
         <button class="second" data-action="go" data-to="setup-intro">${ICON.plus}<span>Create my exit key</span></button>
       </div>`;
   },
@@ -359,6 +359,7 @@ const screens = {
           <p>Have a pen and paper ready.</p>
           ${checklist()}
           <p>Your key stays on this computer. Only its public address goes to Astrolabe.</p>
+          <div class="note calm"><strong>First, check that this is the real app</strong><p>In Astrolabe, open <strong>Settings</strong>, then <strong>Exit key</strong> under Account recovery setup, and use <strong>Check my copy</strong> on the file you downloaded. This app cannot check itself: a fake copy would say it is real.</p></div>
           ${errorBox()}
           <button class="exit" data-action="setup-create">${ICON.key}<span>Create my exit key</span>${ICON.arrow}</button>
         </section>
