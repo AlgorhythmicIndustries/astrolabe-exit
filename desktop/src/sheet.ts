@@ -51,7 +51,7 @@ export function backupSheetHtml(params: Sheet): string {
   <p>Never type these words into a website or a wallet app. Only the Astrolabe Exit app uses them.</p>
 </div>
 <h2>How to use it</h2>
-<p>Open the Astrolabe Exit app on a computer. Choose <strong>Type my 12 backup words</strong> and type the words in the order shown.</p>
+<p>Open the Astrolabe Exit app on a computer. Choose <strong>Use my 12 backup words</strong> and type the words in the order shown.</p>
 <h2>Exit key address</h2>
 <p class="addr">${address}</p>
 <p>This is not a secret. It lets you check that the words open the right key.</p>`);

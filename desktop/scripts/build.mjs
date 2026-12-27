@@ -19,12 +19,17 @@ await build({ ...shared, entryPoints: { main: 'src/main.ts', preload: 'src/prelo
 
 const fonts = join(root, 'renderer/fonts');
 mkdirSync(fonts, { recursive: true });
-for (const [pkg, file] of [
-  ['atkinson-hyperlegible', 'atkinson-hyperlegible-latin-400-normal.woff2'],
-  ['atkinson-hyperlegible', 'atkinson-hyperlegible-latin-700-normal.woff2'],
-  ['atkinson-hyperlegible-mono', 'atkinson-hyperlegible-mono-latin-400-normal.woff2'],
-  ['atkinson-hyperlegible-mono', 'atkinson-hyperlegible-mono-latin-500-normal.woff2'],
+for (const [pkg, variants] of [
+  ['@fontsource-variable/besley', ['wght']],
+  ['@fontsource-variable/instrument-sans', ['wght']],
+  ['@fontsource/atkinson-hyperlegible-mono', ['400', '500']],
 ]) {
-  cpSync(join(root, 'node_modules/@fontsource', pkg, 'files', file), join(fonts, file));
+  const name = pkg.split('/')[1];
+  const source = join(root, 'node_modules', pkg);
+  for (const variant of variants) {
+    const file = `${name}-latin-${variant}-normal.woff2`;
+    cpSync(join(source, 'files', file), join(fonts, file));
+  }
+  cpSync(join(source, 'LICENSE'), join(fonts, `${name}-LICENSE.txt`));
 }
 console.log('built');

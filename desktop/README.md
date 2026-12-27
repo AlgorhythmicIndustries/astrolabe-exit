@@ -14,22 +14,23 @@ Status: experiment. Not reviewed, not signed, not released.
 ## Setting up: creating the exit key
 
 People who cannot use a terminal cannot run `solana-keygen` either, so the app
-makes the key. **Create my exit key** on the first screen walks through:
+makes the key. Choose **Create my exit key** on the first screen to see a
+four-step checklist. The current step stays highlighted during setup.
 
-1. **Write down 12 backup words** (or **Print them instead**: a one-page sheet
-   with the words, the key's address, and how to use them).
+1. **Write down 12 backup words** or choose **Print instead** for a one-page
+   sheet with the words, the key’s address, and how to use them.
 2. **Save the exit key file** (default `Documents/Astrolabe exit key.json`). It
    is a plain Solana CLI keypair file, so `astrolabe-exit-cli` and support
    tools read it too.
-3. **Choose a safe wallet.** Either **Make a safe wallet on paper** or **I
-   already have a wallet app** (a phone wallet; its receiving address is pasted
-   into Astrolabe). The screen warns against a wallet on the same computer,
+3. **Choose a safe wallet.** Either **Make a safe wallet on paper** or **Use
+   my phone wallet**. For the latter, paste its receiving address into
+   Astrolabe. The screen warns against a wallet on the same computer,
    which would put both keys behind one break-in, and against exchange deposit
    addresses.
-4. **Add both to Astrolabe**: the screen shows the exit key's address (copy
-   button and QR code), the paper safe wallet's address if one was made, and a
-   **Check that it is added** button, which searches the chain and opens the
-   account once the key is registered.
+4. **Add both addresses in Astrolabe**. Copy the exit key address or choose
+   **Show QR code**. If you made a paper safe wallet, its address appears
+   separately. **Check that my exit key is added** searches the chain and
+   opens the account once the key is registered.
 
 **The paper safe wallet** (`wallet:*` handlers in `src/app.ts`) is 12 new
 BIP39 words derived at `m/44'/501'/0'/0'` (`SAFE_WALLET_PATH`), the first
@@ -51,7 +52,7 @@ same words typed into Phantom do not open a wallet at the exit key's address.
 `tests/keys.test.mts` checks the SLIP-0010 reference vectors and the standard
 Phantom address for the "abandon … about" test phrase.
 
-**Type my 12 backup words instead** on the first screen opens the account from
+**Use my 12 backup words** on the first screen opens the account from
 the words. Each box accepts a word cut to its first four letters (BIP39 words
 are unique by then), pasting all 12 into the first box fills them all, and a
 misspelled word is named by number and focused.
@@ -151,7 +152,7 @@ npm run dist:linux   # AppImage in dist/ (~123 MB)
 under `xvfb-run` in two phases, saving screenshots to `e2e-output/screens/`.
 Phase 1: the app creates an exit key, prints the backup sheet (to PDF; the
 script checks every word and the address are on it) and saves the file (the
-script reads it with the CLI's own loader); "Check that it is added" reports
+script reads it with the CLI's own loader); "Check that my exit key is added" reports
 not added. The script then plays Astrolabe: it builds a Surfpool account with
 the app-made key as its Escape signer (key at 0 SOL, matured safe wallet, a
 Pending Emergency Exit, SOL + USDC + wrapped SOL + a second USDC account).

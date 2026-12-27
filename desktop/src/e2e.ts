@@ -85,30 +85,46 @@ async function useLocalNetwork(): Promise<void> {
   await waitFor('[data-action="pick-key"]');
 }
 
+async function checkSetupStep(expected: number): Promise<void> {
+  const valid = await js<boolean>(`(() => {
+    const steps = [...document.querySelectorAll('.checklist li')];
+    return steps.length === 4 && steps.every((step, index) =>
+      (step.getAttribute('aria-current') === 'step') === (index + 1 === ${expected}) &&
+      Boolean(step.querySelector('.mark svg')) === (index + 1 < ${expected})
+    );
+  })()`);
+  if (!valid) throw new Error(`Incorrect setup checklist at step ${expected}`);
+}
+
 /** Phase 1: a person with no key creates one. Nothing is on chain yet. */
 async function runSetup(): Promise<void> {
   await useLocalNetwork();
   await screenshot('setup-welcome');
   await click('[data-to="setup-intro"]');
+  await checkSetupStep(0);
   await screenshot('setup-intro');
   await click('[data-action="setup-create"]');
   await waitFor('.wordgrid');
   const words = await js<string[]>(`[...document.querySelectorAll('.wordgrid .w')].map((el) => el.textContent)`);
   if (words.length !== 12) throw new Error(`expected 12 words, got ${words.length}`);
+  await checkSetupStep(1);
   await screenshot('setup-words');
   await click('[data-action="setup-print"]');
   await waitText('Save your exit key file');
+  await checkSetupStep(2);
   await screenshot('setup-save');
   await click('[data-action="setup-save"]');
 
   // Paper safe wallet: words shown, printed, then typed back from the paper.
   await waitText('Where should your money go?');
+  await checkSetupStep(3);
   await screenshot('setup-wallet');
   await click('[data-action="wallet-create"]');
   await waitFor('.wordgrid');
   const walletWords = await js<string[]>(`[...document.querySelectorAll('.wordgrid .w')].map((el) => el.textContent)`);
   if (walletWords.length !== 12) throw new Error(`expected 12 safe wallet words, got ${walletWords.length}`);
   if (walletWords.join(' ') === words.join(' ')) throw new Error('safe wallet reused the exit key words');
+  await checkSetupStep(3);
   await screenshot('wallet-words');
   await click('[data-action="wallet-print"]');
   await waitText('Type the 12 words from your paper');
@@ -117,6 +133,7 @@ async function runSetup(): Promise<void> {
   await typeWords(swapped);
   await click('[data-action="wallet-confirm"]');
   await waitFor('.error, [role="alert"]');
+  await checkSetupStep(3);
   await screenshot('wallet-confirm-wrong');
   // The right words, one cut to four letters, are accepted.
   await typeWords(walletWords.map((word, i) => (i === 2 ? word.slice(0, 4) : word)));
@@ -128,6 +145,7 @@ async function runSetup(): Promise<void> {
   if (!walletAddress) throw new Error('register screen does not show the safe wallet');
   await click('[data-action="setup-check"]');
   await waitText('Not added yet');
+  await checkSetupStep(4);
   await screenshot('setup-register');
   writeFileSync(join(dir, 'setup-result.json'), JSON.stringify({ words, address, walletWords, walletAddress }, null, 2));
 }

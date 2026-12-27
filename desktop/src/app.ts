@@ -478,7 +478,7 @@ export async function startApp(options: StartOptions = {}): Promise<BrowserWindo
     minHeight: 560,
     title: 'Astrolabe Exit',
     show: options.show ?? true,
-    backgroundColor: '#EDF1F4',
+    backgroundColor: '#0B1D2B',
     webPreferences: {
       preload: join(__dirname, 'preload.cjs'),
       contextIsolation: true,

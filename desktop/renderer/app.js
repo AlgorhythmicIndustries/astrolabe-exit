@@ -11,7 +11,18 @@
 const api = window.exit;
 const root = document.getElementById('app');
 
+function icon(paths) {
+  return `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
+}
+
 const ICON = {
+  file: icon('<path d="M2 6a2 2 0 0 1 2-2h5l2.5 3H20a2 2 0 0 1 2 2v1H7a2 2 0 0 0-2 1.5L2.5 19A2 2 0 0 1 2 18Z"/><path d="M22 10l-2.5 8a2 2 0 0 1-2 1.5H4a1.5 1.5 0 0 1-1.5-.6"/>'),
+  words: icon('<rect x="2" y="4" width="20" height="16" rx="2.5"/><path d="M6 9h3m4 0h5M6 12.5h5m4 0h3M6 16h3m4 0h4"/>'),
+  plus: icon('<path d="M12 4v16M4 12h16"/>'),
+  arrow: icon('<path d="M3 12h18m-7-7 7 7-7 7"/>'),
+  next: icon('<path d="m9 5 7 7-7 7"/>'),
+  paper: icon('<path d="M5 3a1 1 0 0 1 1-1h8l5 5v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1Z"/><path d="M14 2v6h5M9 12h6m-6 4h4"/>'),
+  phone: icon('<rect x="5.5" y="1.5" width="13" height="21" rx="2.5"/><path d="M11 19h2"/>'),
   mail: '<svg viewBox="0 0 48 48" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="11" width="36" height="26" rx="3"/><path d="M7 13l17 13 17-13"/></svg>',
   wallet: '<svg viewBox="0 0 48 48" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><path d="M38 16V11a3 3 0 0 0-3-3H10a4 4 0 0 0 0 8h28a3 3 0 0 1 3 3v6"/><path d="M6 12v24a4 4 0 0 0 4 4h28a3 3 0 0 0 3-3v-6"/><path d="M43 25v8H34a4 4 0 0 1 0-8z"/></svg>',
   exit: '<svg viewBox="0 0 48 48" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6H8v36h12"/><path d="M18 24h24"/><path d="M33 15l9 9-9 9"/></svg>',
@@ -240,6 +251,40 @@ function pageHeader(right = '') {
   return `<div class="top"><span class="name"><span class="mark-key">${ICON.key}</span>Astrolabe Exit</span>${right}</div>`;
 }
 
+const setupSteps = [
+  { title: 'Backup words', task: 'Write down 12 backup words' },
+  { title: 'Exit key file', task: 'Save your exit key file' },
+  { title: 'Safe wallet', task: 'Choose your safe wallet' },
+  { title: 'Add to Astrolabe', task: 'Add both addresses in Astrolabe' },
+];
+
+// The checklist is a progress indicator. Skipping ahead would bypass the paper check.
+function checklist(current = 0) {
+  const rows = setupSteps.map(({ title, task }, index) => {
+    const number = index + 1;
+    const done = number < current;
+    return `<li${number === current ? ' aria-current="step"' : ''}>
+      <span class="mark" aria-hidden="true">${done ? ICON.check : number}</span>
+      ${done ? '<span class="sr-only">Completed</span>' : ''}${current ? title : task}
+    </li>`;
+  });
+  return `<ol class="checklist" aria-label="Exit key setup">${rows.join('')}</ol>`;
+}
+
+function setupPage(step, content) {
+  return `${pageHeader()}
+    <div class="setup">
+      <aside>
+        <img class="folder" src="folder.svg" alt="">
+        ${checklist(step)}
+      </aside>
+      <section>
+        <p class="progress">Setup · Step ${step} of ${setupSteps.length}</p>
+        ${content}
+      </section>
+    </div>`;
+}
+
 function errorBox() {
   if (!state.error) return '';
   const { message, detail, code } = state.error;
@@ -257,22 +302,21 @@ function busy() {
 
 const screens = {
   welcome() {
-    const net = state.network;
-    return `${pageHeader()}
-      <h1>Move your money out of Astrolabe</h1>
-      <p class="lead">This app sends everything in your Astrolabe account to your own safe wallet. It works even when the Astrolabe website and app are down.</p>
+    const network = state.network?.isLocal ? 'Local test network' : 'Solana';
+    return `${pageHeader(`<button class="network" data-action="network" title="Change network" aria-label="Change network, currently ${network}">${network}</button>`)}
+      <div class="hero">
+        <h1>Move your money<br>out of Astrolabe</h1>
+        <p class="lead">Send money to your safe wallet even if the Astrolabe app and website are down.</p>
+      </div>
       ${errorBox()}
       <div class="actions">
-        <button class="exit" data-action="pick-key" autofocus>${ICON.key}<span>Open my exit key</span></button>
-        <p class="explain">Your exit key is the file you saved when you set up this app. You can also drag it onto this window.</p>
-        <div class="row"><button class="plain" data-action="go" data-to="words">Type my 12 backup words instead</button></div>
+        <button class="exit" data-action="pick-key" autofocus>${ICON.file}<span>Open my exit key<small>Choose your file or drop it here.</small></span>${ICON.arrow}</button>
+        <button class="second" data-action="go" data-to="words">${ICON.words}<span>Use my 12 backup words</span>${ICON.next}</button>
       </div>
       <div class="setup-callout">
-        <h2>Setting up for the first time?</h2>
-        <p>Create the exit key you would use in an emergency. It takes about five minutes, and nothing is sent anywhere.</p>
-        <button class="second" data-action="go" data-to="setup-intro">${ICON.key}<span>Create my exit key</span></button>
-      </div>
-      <p class="quiet footer">Connected to ${net && net.isLocal ? 'a local test network' : 'Solana'}. <button class="link" data-action="network">Change network</button></p>`;
+        <div><h2>First time here?</h2><p>Setup takes about 5 minutes.</p></div>
+        <button class="second" data-action="go" data-to="setup-intro">${ICON.plus}<span>Create my exit key</span></button>
+      </div>`;
   },
 
   'not-found'() {
@@ -302,109 +346,112 @@ const screens = {
   },
 
   'setup-intro'() {
-    return `${pageHeader()}
-      <h1>Create your exit key</h1>
-      <p class="lead">Your exit key lets you move your money out of Astrolabe on your own, even if the Astrolabe website and app stop working.</p>
-      ${route()}
-      <div class="note calm"><strong>It can only send money to your safe wallet</strong><p>Your safe wallet is a wallet you own, outside Astrolabe. Even someone who steals your exit key cannot send your money anywhere else.</p></div>
-      <h2>What you will do</h2>
-      <ol class="steps">
-        <li><span class="mark">1</span><span>Write down 12 backup words</span></li>
-        <li><span class="mark">2</span><span>Save your exit key file on this computer</span></li>
-        <li><span class="mark">3</span><span>Choose your safe wallet</span></li>
-        <li><span class="mark">4</span><span>Add both to your account in Astrolabe</span></li>
-      </ol>
-      <p>The key is made here, on this computer. It is never sent to Astrolabe.</p>
-      ${errorBox()}
-      <button class="exit" data-action="setup-create">${ICON.key}<span>Create my exit key</span></button>
-      <p class="row"><button class="link" data-action="go" data-to="welcome">Go back</button></p>`;
+    return `${pageHeader('<button class="link" data-action="go" data-to="welcome">Go back</button>')}
+      <div class="setup intro">
+        <section>
+          <img class="folder" src="folder.svg" alt="">
+          <h1>Create your exit key</h1>
+          <p>Your exit key can only send money to a safe wallet you control outside Astrolabe.</p>
+          ${route()}
+        </section>
+        <section>
+          <h2>Four steps · About 5 minutes</h2>
+          <p>Have a pen and paper ready.</p>
+          ${checklist()}
+          <p>Your key stays on this computer. Only its public address goes to Astrolabe.</p>
+          ${errorBox()}
+          <button class="exit" data-action="setup-create">${ICON.key}<span>Create my exit key</span>${ICON.arrow}</button>
+        </section>
+      </div>`;
   },
 
   'setup-words'() {
     const words = state.setupWords;
-    return `${pageHeader()}
+    return setupPage(1, `
       <h1>Write down these 12 words</h1>
-      <p class="lead">They are a backup of your exit key. If you lose the file, you can type them into this app instead.</p>
+      <p class="lead">If you lose your exit key file, enter these words in this app instead.</p>
       <ol class="wordgrid">${words.map((word, i) => `<li><span class="n">${i + 1}</span><span class="w">${esc(word)}</span></li>`).join('')}</ol>
-      <div class="note"><strong>Write them on paper, in this order</strong><p>Do not take a photo of them or save them online. Never type them into a website or a wallet app.</p></div>
+      <div class="note"><strong>Write them on paper, in this order</strong><p>Never take a photo or save them online. Never enter them in a website or wallet app.</p></div>
       ${errorBox()}
-      <div class="row"><button class="plain" data-action="setup-print">Print them instead</button></div>
-      <div class="actions">
-        <button class="exit" data-action="go" data-to="setup-save">${ICON.check}<span>I have written them down</span></button>
-      </div>`;
+      <div class="paper-actions">
+        <button class="plain" data-action="setup-print">Print instead</button>
+        <button class="exit" data-action="go" data-to="setup-save">${ICON.check}<span>I wrote down all 12 words</span></button>
+      </div>`);
   },
 
   'setup-save'() {
-    return `${pageHeader()}
+    return setupPage(2, `
       <h1>Save your exit key file</h1>
       <p class="lead">Save it where you will find it again, such as your Documents folder. If you have a USB stick, keep a copy there too.</p>
       <p>The file and your 12 words are the same key. Either one is enough to use this app.</p>
       ${errorBox()}
-      <button class="exit" data-action="setup-save">${ICON.key}<span>Save exit key file</span></button>`;
+      <button class="exit" data-action="setup-save">${ICON.key}<span>Save exit key file</span></button>`);
   },
 
   'setup-wallet'() {
-    return `${pageHeader()}
+    return setupPage(3, `
       <h1>Where should your money go?</h1>
-      <p class="lead">In an emergency, your exit key sends everything to your safe wallet. It has to be a wallet only you control, outside Astrolabe.</p>
+      <p class="lead">Choose a safe wallet you control outside Astrolabe.</p>
       ${errorBox()}
       <div class="choices">
-        <button class="second" data-action="wallet-create">${ICON.key}<span>Make a safe wallet on paper</span></button>
-        <p class="explain">This app makes a wallet and gives you 12 words to print or write down. Only the paper can open it. Nothing about it is saved on this computer.</p>
-        <button class="second" data-action="wallet-own">${ICON.check}<span>I already have a wallet app</span></button>
-        <p class="explain">Use a wallet app on your phone, such as Phantom or Solflare. You will paste its receiving address into Astrolabe.</p>
+        <button class="second" data-action="wallet-create">${ICON.paper}<span>Make a safe wallet on paper<small>Write down and check 12 new words. Your paper will be the only copy.</small></span>${ICON.next}</button>
+        <button class="second" data-action="wallet-own">${ICON.phone}<span>Use my phone wallet<small>Use the receiving address from a wallet app on your phone, such as Phantom or Solflare.</small></span>${ICON.next}</button>
       </div>
-      <div class="note"><strong>Do not use a wallet on this computer, or an exchange</strong><p>Someone who gets into this computer could then take both your exit key and your safe wallet. An exchange may not credit every token sent to it.</p></div>`;
+      <div class="note"><strong>Avoid wallets on this computer and exchanges</strong><p>A break-in could expose both keys. An exchange may not credit every token.</p></div>`);
   },
 
   'wallet-words'() {
     const words = state.walletWords;
-    return `${pageHeader()}
-      <h1>Write down your safe wallet's 12 words</h1>
-      <p class="lead">These words open your safe wallet. They are different from your exit key words. After an exit, you type them into a wallet app to use your money.</p>
+    return setupPage(3, `
+      <h1>Write down 12 safe wallet words</h1>
+      <p class="lead">These are different from your exit key words. After an exit, enter them in a wallet app to access your money.</p>
       <ol class="wordgrid">${words.map((word, i) => `<li><span class="n">${i + 1}</span><span class="w">${esc(word)}</span></li>`).join('')}</ol>
-      <div class="note"><strong>This paper is the only copy</strong><p>Keep it in a different place from your exit key. Do not take a photo of it or save it online. If you print it, print on paper: do not save it as a PDF.</p></div>
+      <div class="note"><strong>This paper is the only copy</strong><p>Store it separately from your exit key. Never take a photo or save it online. Print on paper only, never to PDF.</p></div>
       ${errorBox()}
-      <div class="row"><button class="plain" data-action="wallet-print">Print them instead</button></div>
-      <div class="actions">
-        <button class="exit" data-action="go" data-to="wallet-confirm">${ICON.check}<span>I have written them down</span></button>
+      <div class="paper-actions">
+        <button class="plain" data-action="wallet-print">Print instead</button>
+        <button class="exit" data-action="go" data-to="wallet-confirm">${ICON.check}<span>I wrote down all 12 words</span></button>
       </div>
-      <p class="row"><button class="link" data-action="wallet-back">Choose a different kind of safe wallet</button></p>`;
+      <p class="row"><button class="link" data-action="wallet-back">Choose a different kind of safe wallet</button></p>`);
   },
 
   'wallet-confirm'() {
-    return `${pageHeader()}
+    return setupPage(3, `
       <h1>Type the 12 words from your paper</h1>
       <p class="lead">This checks that your paper is right. It is the only way to open your safe wallet, so a wrong word now would lock you out later.</p>
       ${errorBox()}
       ${wordInputs()}
       <button class="exit" data-action="wallet-confirm">${ICON.check}<span>Check my paper</span></button>
-      <p class="row"><button class="link" data-action="go" data-to="wallet-words">Show the words again</button></p>`;
+      <p class="row"><button class="link" data-action="go" data-to="wallet-words">Show the words again</button></p>`);
   },
 
   'setup-register'() {
-    return `${pageHeader()}
+    return setupPage(4, `
       ${state.flash ? `<div class="note calm" role="status"><strong>${esc(state.flash)}</strong></div>` : ''}
+      ${state.notYet ? '<div class="note" role="status"><strong>Not added yet</strong><p>Add it in Astrolabe and confirm with your passkey, then check again. It can take a minute to show up.</p></div>' : ''}
+      ${errorBox()}
       <h1>Add your exit key to Astrolabe</h1>
       ${route()}
-      <p class="lead">Astrolabe needs to know this exit key is yours. In Astrolabe, open <strong>Settings</strong> and turn on <strong>Advanced features</strong> (in <strong>Advanced Settings</strong>). Then, under <strong>Account recovery setup</strong>, find <strong>Exit key</strong>. Paste this exit key, choose <strong>Add exit key</strong> and confirm with your passkey. Then, in the same place, set your safe wallet and choose <strong>Set safe wallet</strong>. This is not your Recovery Address: never paste the exit key there.</p>
-      <h2>Your exit key</h2>
+      <p>In Astrolabe, open <strong>Settings</strong> and turn on <strong>Advanced features</strong> under <strong>Advanced Settings</strong>. In <strong>Account recovery setup</strong>, find <strong>Exit key</strong>.</p>
+      <h2>1. Add your exit key address</h2>
+      <p>Paste this public address in <strong>Exit key</strong>. Never paste it in <strong>Recovery Address</strong> or share your backup words.</p>
       ${addressBlock(state.setupAddress)}
-      ${state.qr ? `<img class="qr" src="${state.qr}" alt="QR code of the exit key address">` : ''}
-      <div class="row"><button class="plain" data-action="copy" data-text="${esc(state.setupAddress)}">Copy exit key</button></div>
-      <p class="quiet">This is the key's public address, not a secret. It is safe to paste into Astrolabe.</p>
-      <h2>Your safe wallet</h2>
-      ${state.safeWallet
-        ? `${addressBlock(state.safeWallet)}
-      <div class="row"><button class="plain" data-action="copy" data-text="${esc(state.safeWallet)}">Copy safe wallet</button></div>
-      <p class="quiet">Your paper safe wallet. Paste this address into Astrolabe as your safe wallet. It is also printed on your paper.</p>`
-        : '<p>In your wallet app, choose <strong>Receive</strong> and copy your Solana address. Paste it into Astrolabe as your safe wallet.</p>'}
-      ${state.notYet ? '<div class="note"><strong>Not added yet</strong><p>Add it in Astrolabe and confirm with your passkey, then check again. It can take a minute to show up.</p></div>' : ''}
-      ${errorBox()}
-      <div class="actions">
-        <button class="exit" data-action="setup-check">${ICON.check}<span>Check that it is added</span></button>
+      <div class="row">
+        <button class="plain" data-action="copy" data-text="${esc(state.setupAddress)}">Copy exit key address</button>
+        ${state.qr ? `<details><summary>Show QR code</summary><img class="qr" src="${state.qr}" alt="QR code of the exit key address"></details>` : ''}
       </div>
-      <p class="footer"><button class="link" data-action="setup-later">I will finish this later</button></p>`;
+      <p>Choose <strong>Add exit key</strong> and confirm with your passkey.</p>
+      <h2>2. Set your safe wallet</h2>
+      ${state.safeWallet
+        ? `<p>Paste your paper wallet’s address in <strong>Safe wallet</strong>.</p>
+          ${addressBlock(state.safeWallet)}
+          <div class="row"><button class="plain" data-action="copy" data-text="${esc(state.safeWallet)}">Copy safe wallet address</button></div>`
+        : '<p>In your wallet app, choose <strong>Receive</strong>. Copy your Solana address and paste it in <strong>Safe wallet</strong>.</p>'}
+      <p>Choose <strong>Set safe wallet</strong>. A new wallet takes 72 hours to activate on Solana.</p>
+      <div class="actions">
+        <button class="exit" data-action="setup-check">${ICON.check}<span>Check that my exit key is added</span></button>
+      </div>
+      <p class="footer"><button class="link" data-action="setup-later">I will finish this later</button></p>`);
   },
 
   manual() {
@@ -440,8 +487,9 @@ const screens = {
       walletSection = `<h2>Your safe wallet</h2>${addressBlock(dest.pending, { warn: true })}
         <div class="note"><strong>Ready ${esc(fromNow(dest.at))}</strong><p>For your protection, a new safe wallet starts working 72 hours after it is added. It becomes usable on ${esc(when(dest.at))}. Until then, you can freeze your account.</p></div>`;
     } else {
-      walletSection = `<h2>Your money goes to your safe wallet</h2>${addressBlock(dest.wallet)}
-        <p class="quiet">Check that this matches the address of the wallet you own.</p>`;
+      walletSection = `<h1>Check your safe wallet</h1>
+        <p>Match this address to the one in your wallet.</p>
+        ${addressBlock(dest.wallet)}`;
       if (dest.kind === 'changed') {
         walletSection += `<div class="note"><strong>Your safe wallet was changed on ${esc(when(dest.at))}</strong><p>It used to be <span class="mono">${esc(short(dest.previous))}</span>. You will be asked to confirm the new one before anything moves.</p></div>`;
       }
@@ -479,13 +527,13 @@ const screens = {
     }
     const canMove = !(ee && ee.blocksSweeps) && ['set', 'first', 'changed', 'change-waiting'].includes(dest.kind) && (movable.length > 0 || queue.length > 0);
     const lockButton = view.compromiseLocked
-      ? `<button class="second" data-action="lock" data-lock="false">${ICON.unfreeze}<span>Unfreeze my account</span></button><p class="explain">Lets your account be used again in Astrolabe.</p>`
-      : `<button class="second" data-action="lock" data-lock="true">${ICON.freeze}<span>Freeze my account</span></button><p class="explain">Stops anyone from using your account. Nothing moves. You can unfreeze it later.</p>`;
+      ? `<button class="second" data-action="lock" data-lock="false">${ICON.unfreeze}<span>Unfreeze my account<small>Allow your account to be used again in Astrolabe.</small></span></button>`
+      : `<button class="second" data-action="lock" data-lock="true">${ICON.freeze}<span>Freeze my account<small>No money moves. You can unfreeze later.</small></span></button>`;
 
     return `${pageHeader(`<button class="link" data-action="forget">Close key</button>`)}
       ${view.compromiseLocked ? '<p><span class="pill">Your account is frozen</span></p>' : ''}
       ${state.flash ? `<div class="note calm" role="status"><strong>${esc(state.flash)}</strong></div>` : ''}
-      ${state.unfinished ? `<div class="note"><strong>Your last exit did not finish</strong><p>Press the green button to pick up where it stopped. Nothing is sent twice.</p></div>` : ''}
+      ${state.unfinished ? `<div class="note"><strong>Your last exit did not finish</strong><p>Choose “Move everything to my safe wallet” to continue. Nothing is sent twice.</p></div>` : ''}
       ${errorBox()}
       ${eeSection}
       ${walletSection}
@@ -495,8 +543,7 @@ const screens = {
       ${queueSection}
       ${queueUnknown}
       <div class="actions">
-        ${canMove ? `<button class="exit" data-action="confirm-all">${ICON.exit}<span>Move everything to my safe wallet</span></button>
-        <p class="explain">Freezes your account first, stops waiting transfers, then moves every balance.</p>` : ''}
+        ${canMove ? `<button class="exit" data-action="confirm-all">${ICON.exit}<span>Move everything to my safe wallet<small>Review first. Moving freezes your account and stops waiting transfers.</small></span>${ICON.arrow}</button>` : ''}
         ${lockButton}
       </div>
       <p class="footer"><button class="link" data-action="go" data-to="more">More options</button>
@@ -550,7 +597,7 @@ const screens = {
       <h1>${needsAnswer ? 'Is this your wallet?' : 'Move everything to this wallet?'}</h1>
       <p class="lead">${dest.kind === 'changed'
         ? `Your safe wallet was changed on ${esc(when(dest.at))}. Only continue if you made that change.`
-        : 'Compare it with the wallet you own. The first and last characters are the quickest check.'}</p>
+        : 'Compare the entire address with the receiving address in your wallet.'}</p>
       ${addressBlock(target)}
       <h2>What happens</h2>
       <ol class="steps">${steps.map((text, i) => `<li><span class="mark">${i + 1}</span><span>${esc(text)}</span></li>`).join('')}</ol>
@@ -747,6 +794,7 @@ function render() {
     banner.hidden = !state.network.isLocal;
     banner.textContent = 'Local test network. No real money moves here.';
   }
+  root.dataset.screen = state.busyText ? 'busy' : state.screen;
   root.innerHTML = state.busyText ? busy() : screens[state.screen]();
   const auto = root.querySelector('[autofocus]');
   if (auto) auto.focus();
@@ -850,7 +898,7 @@ const handlers = {
     state.wordFocus = 0;
     state.walletWords = null;
     state.safeWallet = result.value;
-    state.flash = 'Your paper is right. Your safe wallet is ready.';
+    state.flash = 'Your paper is right. Now add both addresses to Astrolabe.';
     go('setup-register');
   },
   async 'wallet-own'() {
@@ -867,10 +915,10 @@ const handlers = {
   },
   async 'setup-check'() {
     state.flash = null;
+    state.notYet = false;
     const result = await call(api.setupCheck(), 'Looking for your exit key in Astrolabe…');
     if (!result) return;
     if (result.status === 'ready' || result.status === 'choose') {
-      state.notYet = false;
       afterLookup(result);
       return;
     }
