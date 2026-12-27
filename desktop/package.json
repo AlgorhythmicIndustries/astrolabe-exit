@@ -21,7 +21,7 @@
     "@types/node": "22.18.0",
     "@types/qrcode": "1.5.5",
     "electron": "44.12.1",
-    "electron-builder": "26.0.12",
+    "electron-builder": "26.18.0",
     "esbuild": "0.25.10",
     "qrcode": "1.5.4",
     "tsx": "4.20.5",
