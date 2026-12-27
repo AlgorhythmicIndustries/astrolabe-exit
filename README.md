@@ -74,6 +74,11 @@ scripts/release/reproduce.sh v0.1.0 ../rebuild
 diff ../rebuild/SHA256SUMS <(curl -sL https://github.com/AlgorhythmicIndustries/astrolabe-exit/releases/download/v0.1.0/SHA256SUMS) && echo identical
 ```
 
+**Vouch for a release.** `scripts/release/rebuild-report.sh` does the same
+rebuild and comparison, then writes a report you can add to
+[`rebuilds/`](rebuilds/README.md). Astrolabe's website lists those reports
+when someone checks their download.
+
 The AppImage's filesystem is repacked with `squashfs-tools` after
 electron-builder, because electron-builder's own packer stamps files with
 the build time. The files inside are unchanged.

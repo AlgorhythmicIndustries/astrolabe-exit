@@ -1,0 +1,12 @@
+{
+  "tag": "v0.1.0",
+  "commit": "429aeb5520db977fc8e4c2517c4ac1287b204a51",
+  "rebuiltBy": "Astrolabe (second machine, outside GitHub Actions)",
+  "date": "2026-12-27T05:18:04Z",
+  "machine": { "os": "Linux 7.0.0-56-generic", "arch": "x86_64", "docker": "29.1.3" },
+  "sha256": {
+    "astrolabe-exit-0.1.0.AppImage": "a7798a222d37d2ed0a613fa82d1f2e702b9303e13d856ad01776d0433cd2787a",
+    "app.asar": "de92f2a230c684036b70c1470725b0006d1c06b8b5ee1a29ec8269d34a501467"
+  },
+  "matchesRelease": true
+}
