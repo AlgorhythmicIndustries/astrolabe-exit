@@ -1,0 +1,53 @@
+# Builds a release with scripts/release/reproduce.sh, the same script anyone
+# can run to rebuild it, then signs where it came from with a GitHub build
+# provenance attestation and attaches everything to a draft release.
+#
+# Check a downloaded file:
+#   gh attestation verify astrolabe-exit-<version>.AppImage --repo AlgorhythmicIndustries/astrolabe-exit
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write      # draft release
+      id-token: write      # Sigstore signing identity for the attestation
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Tag matches the app version
+        run: |
+          version=$(node -p "require('./desktop/package.json').version")
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME does not match desktop version $version"; exit 1; }
+
+      - name: Build (reproducible)
+        run: scripts/release/reproduce.sh "$GITHUB_SHA" "$RUNNER_TEMP/out"
+
+      - name: Sign build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/out/*.AppImage
+            ${{ runner.temp }}/out/app.asar
+            ${{ runner.temp }}/out/release-manifest.json
+            ${{ runner.temp }}/out/SHA256SUMS
+
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP/out"
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft \
+            --title "Astrolabe Exit $GITHUB_REF_NAME" \
+            --notes "Built by scripts/release/reproduce.sh from $GITHUB_SHA. Rebuild it yourself and compare SHA256SUMS, or check where it came from with: gh attestation verify <file> --repo $GITHUB_REPOSITORY" \
+            ./*.AppImage app.asar release-manifest.json SHA256SUMS

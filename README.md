@@ -32,3 +32,52 @@ The repo is one folder of the Astrolabe development workspace, next to
   Surfpool with the program deployed, using the SDK's test helpers.
 
 Building and running the CLI or the app needs only this repo.
+
+## Releases and checking a download
+
+Every release of the desktop app is **reproducible**: building the same
+commit always gives the same bytes. Anyone can check that a download was
+built from this source, without trusting Astrolabe.
+
+**Build.** A `v*` tag runs [`release.yml`](.github/workflows/release.yml),
+which calls [`scripts/release/reproduce.sh`](scripts/release/reproduce.sh).
+That script exports the tagged commit with `git archive` (never a working
+tree), builds it inside the environment pinned by
+[`scripts/release/Dockerfile`](scripts/release/Dockerfile) (base image by
+digest, `squashfs-tools` by exact version), with the clock set to the
+commit's time. Install scripts are off; electron-builder checks the Electron
+runtime against Electron's published SHA-256 sums.
+
+**Release files.**
+
+| File | What it is |
+| --- | --- |
+| `astrolabe-exit-<version>.AppImage` | The Linux app |
+| `app.asar` | The app's own code, the same on every platform |
+| `release-manifest.json` | Commit, build environment and SHA-256 of each file |
+| `SHA256SUMS` | The same fingerprints, for `sha256sum -c` |
+
+**Check where a file came from.** GitHub signs a build provenance
+attestation for each release file (Sigstore, recorded in its public log):
+
+```bash
+gh attestation verify astrolabe-exit-0.1.0.AppImage --repo AlgorhythmicIndustries/astrolabe-exit
+```
+
+**Rebuild it yourself.** With git and Docker:
+
+```bash
+git clone https://github.com/AlgorhythmicIndustries/astrolabe-exit
+cd astrolabe-exit
+scripts/release/reproduce.sh v0.1.0 ../rebuild
+# Your rebuild's fingerprints must equal the release's:
+diff ../rebuild/SHA256SUMS <(curl -sL https://github.com/AlgorhythmicIndustries/astrolabe-exit/releases/download/v0.1.0/SHA256SUMS) && echo identical
+```
+
+The AppImage's filesystem is repacked with `squashfs-tools` after
+electron-builder, because electron-builder's own packer stamps files with
+the build time. The files inside are unchanged.
+
+## Licence
+
+Apache License 2.0. See [LICENSE](LICENSE).
