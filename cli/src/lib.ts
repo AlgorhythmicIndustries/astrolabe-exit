@@ -37,6 +37,7 @@ import {
   meta,
   PERMISSION_ESCAPE,
   RENT_SYSVAR_ADDRESS,
+  SEED_EMAIL_EXIT,
   SEED_EMERGENCY_EXIT,
   SEED_EMERGENCY_EXIT_REQUEST,
   SEED_ESCAPE_CONFIG,
@@ -537,6 +538,15 @@ export async function deriveEmergencyExitRequest(
   return pda;
 }
 
+/** Holds what an exit by email is checked against; it exists once that was set up. */
+export async function deriveEmailExitConfig(
+  settings: Address,
+  programId: Address = DEFAULT_PROGRAM_ID,
+): Promise<Address> {
+  const [pda] = await derivePda(programId, [SEED_PREFIX, SEED_EMAIL_EXIT, addressBytes(settings)]);
+  return pda;
+}
+
 /** Unix second at which a Pending exit can no longer be cancelled, or null when none is Pending. */
 export function emergencyExitCancelDeadline(state: EmergencyExitState): bigint | null {
   if (state.status !== 'pending' || state.timelockStart <= 0n) return null;
@@ -546,6 +556,7 @@ export function emergencyExitCancelDeadline(state: EmergencyExitState): bigint |
 /**
  * Loads the account's Emergency Exit state and open request. `state` is null
  * when the exit was never configured; `request` is null when none is open.
+ * `emailExitSetUp` says whether the exit can be started by email.
  */
 export async function fetchEmergencyExit(
   connection: Pick<ExitRpc, 'getAccountInfo'>,
@@ -556,14 +567,17 @@ export async function fetchEmergencyExit(
   emergencyExitRequest: Address;
   state: EmergencyExitState | null;
   request: EmergencyExitRequest | null;
+  emailExitSetUp: boolean;
 }> {
-  const [emergencyExitState, emergencyExitRequest] = await Promise.all([
+  const [emergencyExitState, emergencyExitRequest, emailExitConfig] = await Promise.all([
     deriveEmergencyExitState(settings, programId),
     deriveEmergencyExitRequest(settings, programId),
+    deriveEmailExitConfig(settings, programId),
   ]);
-  const [stateAccount, requestAccount] = await Promise.all([
+  const [stateAccount, requestAccount, emailExitAccount] = await Promise.all([
     connection.getAccountInfo(emergencyExitState),
     connection.getAccountInfo(emergencyExitRequest),
+    connection.getAccountInfo(emailExitConfig),
   ]);
   const requestData = requestAccount ? Buffer.from(requestAccount.data) : null;
   return {
@@ -571,6 +585,7 @@ export async function fetchEmergencyExit(
     emergencyExitRequest,
     state: stateAccount ? parseEmergencyExitState(Buffer.from(stateAccount.data)) : null,
     request: requestData && requestData.length > 0 ? parseEmergencyExitRequest(requestData) : null,
+    emailExitSetUp: emailExitAccount !== null && emailExitAccount.data.length > 0,
   };
 }
 
@@ -581,7 +596,9 @@ export async function fetchEmergencyExit(
  * Any registered Ed25519 signer may cancel. While the account is
  * compromise-locked only an Ed25519 signer with Escape may (pass-10 P10-01).
  * A Pending exit can be cancelled until its timelock ends; on an Inactive or
- * Completed account only an open request is closed.
+ * Completed account only an open request is closed. A cancel also ends every
+ * emailed exit code that has not been approved yet (pass-15 P15-01). Those are
+ * not looked up here, so pass `emailExitSetUp` to allow a cancel for them alone.
  */
 export function planEmergencyExitCancel(params: {
   signers: SettingsSigner[];
@@ -589,8 +606,10 @@ export function planEmergencyExitCancel(params: {
   compromiseLocked: boolean;
   state: EmergencyExitState | null;
   request: EmergencyExitRequest | null;
+  emailExitSetUp?: boolean;
   nowUnixSeconds?: bigint;
-}): { cancelsPendingExit: boolean; closesRequest: boolean } {
+}): { cancelsPendingExit: boolean; closesRequest: boolean; endsEmailCodes: boolean } {
+  const endsEmailCodes = params.emailExitSetUp ?? false;
   const { state, request } = params;
   if (params.compromiseLocked) {
     assertEd25519EscapeSigner(params.signers, params.signer);
@@ -620,14 +639,14 @@ export function planEmergencyExitCancel(params: {
           + 'it can no longer be cancelled.',
       );
     }
-    return { cancelsPendingExit: true, closesRequest: request !== null };
+    return { cancelsPendingExit: true, closesRequest: request !== null, endsEmailCodes };
   }
-  if (!request) {
+  if (!request && !endsEmailCodes) {
     throw new Error(
       `The Emergency Exit is ${state.status} and no request is open; there is nothing to cancel.`,
     );
   }
-  return { cancelsPendingExit: false, closesRequest: true };
+  return { cancelsPendingExit: false, closesRequest: request !== null, endsEmailCodes };
 }
 
 /**
