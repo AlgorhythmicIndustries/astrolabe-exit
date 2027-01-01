@@ -21,6 +21,7 @@ import {
   decodePendingTransfer as decodeSdkPendingTransfer,
   deriveEeRequestPda as deriveSdkEeRequestPda,
   deriveEeStatePda as deriveSdkEmergencyExitStatePda,
+  deriveEmailExitConfigPda as deriveSdkEmailExitConfigPda,
   deriveEscapeConfigPda as deriveSdkEscapeConfigPda,
   deriveSmartAccountPda as deriveSdkSmartAccountPda,
   getCancelEmergencyExitInstruction,
@@ -73,11 +74,13 @@ import {
   decodePendingOfframp,
   decodePendingTransfer,
   deriveAssociatedTokenAddress,
+  deriveEmailExitConfig,
   deriveEmergencyExitRequest,
   deriveEmergencyExitState,
   deriveEscapeConfig,
   deriveSmartAccount,
   fetchOptionalEscapeConfig,
+  fetchEmergencyExit,
   fetchSettings,
   parseAccountIndex,
   parseAccountIndices,
@@ -1156,9 +1159,9 @@ describe('cancel Emergency Exit (disc 15)', () => {
     const plan = (who: Address, compromiseLocked: boolean) => planEmergencyExitCancel({
       signers, signer: who, compromiseLocked, state: pending, request, nowUnixSeconds: NOW,
     });
-    expect(plan(admin, false)).toEqual({ cancelsPendingExit: true, closesRequest: true });
-    expect(plan(escape, false)).toEqual({ cancelsPendingExit: true, closesRequest: true });
-    expect(plan(escape, true)).toEqual({ cancelsPendingExit: true, closesRequest: true });
+    expect(plan(admin, false)).toEqual({ cancelsPendingExit: true, closesRequest: true, endsEmailCodes: false });
+    expect(plan(escape, false)).toEqual({ cancelsPendingExit: true, closesRequest: true, endsEmailCodes: false });
+    expect(plan(escape, true)).toEqual({ cancelsPendingExit: true, closesRequest: true, endsEmailCodes: false });
     expect(() => plan(admin, true)).toThrow('does not have the Escape permission bit');
     expect(() => plan(passkey, false)).toThrow('Ed25519 keys only');
     expect(() => plan(testAddress(50), false)).toThrow('is not registered');
@@ -1177,12 +1180,38 @@ describe('cancel Emergency Exit (disc 15)', () => {
     expect(planEmergencyExitCancel({
       signers, signer: escape, compromiseLocked: false, state: pending, request: null,
       nowUnixSeconds: deadline - 1n,
-    })).toEqual({ cancelsPendingExit: true, closesRequest: false });
+    })).toEqual({ cancelsPendingExit: true, closesRequest: false, endsEmailCodes: false });
     expect(() => plan({ ...pending, status: 'active' }, null)).toThrow('already Active');
     expect(() => plan(null, null)).toThrow('not configured');
     expect(() => plan({ ...pending, status: 'inactive', timelockStart: 0n }, null))
       .toThrow('nothing to cancel');
     expect(plan({ ...pending, status: 'completed' }, request))
-      .toEqual({ cancelsPendingExit: false, closesRequest: true });
+      .toEqual({ cancelsPendingExit: false, closesRequest: true, endsEmailCodes: false });
+  });
+
+  it('cancels with nothing pending when an emailed code could be open (P15-01)', () => {
+    const plan = (state: EmergencyExitState | null, compromiseLocked = false, signer = escape) =>
+      planEmergencyExitCancel({
+        signers, signer, compromiseLocked, state, request: null, emailExitSetUp: true, nowUnixSeconds: NOW,
+      });
+    const endsCodes = { cancelsPendingExit: false, closesRequest: false, endsEmailCodes: true };
+    expect(plan({ ...pending, status: 'inactive', timelockStart: 0n })).toEqual(endsCodes);
+    expect(plan({ ...pending, status: 'completed' })).toEqual(endsCodes);
+    expect(plan(pending)).toEqual({ ...endsCodes, cancelsPendingExit: true });
+    expect(() => plan({ ...pending, status: 'active' })).toThrow('already Active');
+    expect(() => plan({ ...pending, status: 'inactive' }, true, admin)).toThrow('Escape permission bit');
+  });
+
+  it('sees whether exit by email is set up', async () => {
+    const settings = testAddress(60);
+    const config = await deriveEmailExitConfig(settings);
+    expect((await deriveSdkEmailExitConfigPda(settings))[0]).toBe(config);
+    const rpc = (owned: boolean) => ({
+      getAccountInfo: async (key: Address) => (owned && key === config
+        ? { data: new Uint8Array(144), lamports: 1n, owner: DEFAULT_PROGRAM_ID, executable: false }
+        : null),
+    }) as unknown as Parameters<typeof fetchEmergencyExit>[0];
+    expect((await fetchEmergencyExit(rpc(true), settings, DEFAULT_PROGRAM_ID)).emailExitSetUp).toBe(true);
+    expect((await fetchEmergencyExit(rpc(false), settings, DEFAULT_PROGRAM_ID)).emailExitSetUp).toBe(false);
   });
 });

@@ -334,6 +334,7 @@ program
             timelockStart: exit.state.timelockStart.toString(),
             cancelDeadline: cancelDeadline === null ? null : cancelDeadline.toString(),
             openRequest: exit.request !== null,
+            emailExitSetUp: exit.emailExitSetUp,
           }
         : null,
       destination: config?.destination ?? null,
@@ -476,7 +477,7 @@ program
 
 program
   .command('cancel-emergency-exit')
-  .description('Cancel a Pending Emergency Exit before its timelock ends, or withdraw an open exit request. Any registered Ed25519 signer may cancel; while the account is compromise-locked only the Escape signer may.')
+  .description('Cancel a Pending Emergency Exit before its timelock ends, withdraw an open exit request, or end every emailed exit code that is not approved yet. Any registered Ed25519 signer may cancel; while the account is compromise-locked only the Escape signer may.')
   .requiredOption('--settings <address>', 'Settings PDA')
   .requiredOption('--escape-signer <path>', 'Ed25519 signer keypair; must hold Escape while the account is compromise-locked')
   .option('--fee-payer <path>', 'Fee payer keypair; defaults to the signer')
@@ -493,6 +494,7 @@ program
       compromiseLocked: header.compromiseLocked,
       state: exit.state,
       request: exit.request,
+      emailExitSetUp: exit.emailExitSetUp,
     });
     const instruction = buildCancelEmergencyExitInstruction({
       programId: context.programId,
@@ -508,6 +510,7 @@ program
       console.log(JSON.stringify({
         cancelledPendingExit: plan.cancelsPendingExit,
         closedRequest: plan.closesRequest,
+        endedEmailCodes: plan.endsEmailCodes,
         requestRentRefundedTo: exit.request?.requestPayer ?? null,
       }, null, 2));
     }

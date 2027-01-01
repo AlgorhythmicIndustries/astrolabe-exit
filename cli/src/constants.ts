@@ -64,6 +64,7 @@ export const SEED_ESCAPE_CONFIG = Buffer.from('escape_config');
 export const SEED_SMART_ACCOUNT = Buffer.from('smart_account');
 export const SEED_EMERGENCY_EXIT = Buffer.from('emergency_exit');
 export const SEED_EMERGENCY_EXIT_REQUEST = Buffer.from('ee_request');
+export const SEED_EMAIL_EXIT = Buffer.from('email_exit');
 export const SEED_PENDING_TRANSFER = Buffer.from('pending_transfer');
 export const SEED_PENDING_OFFRAMP = Buffer.from('pending_offramp');
 
