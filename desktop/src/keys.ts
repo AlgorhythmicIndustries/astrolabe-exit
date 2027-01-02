@@ -15,9 +15,15 @@ import {
   getAddressEncoder,
   type KeyPairSigner,
 } from '@solana/kit';
+import { mlDsaEnabled, mlDsaKeyFileText, mlDsaSignerFromSeed, type ExitSigner } from '../../cli/src/mlDsa.js';
 
 /** m/44'/501'/7000'/0' — all hardened, as SLIP-0010 Ed25519 requires. */
 export const EXIT_KEY_PATH = [44, 501, 7000, 0] as const;
+/**
+ * m/44'/501'/7001'/0': the seed of an ML-DSA-44 exit key. Its own path, so the
+ * file of one key never holds the secret of the other.
+ */
+export const ML_DSA_EXIT_KEY_PATH = [44, 501, 7001, 0] as const;
 /**
  * m/44'/501'/0'/0': the first account Phantom and Solflare open from 12 words.
  * The paper safe wallet uses it on purpose, so its words work in a wallet app.
@@ -44,12 +50,29 @@ export function slip10Ed25519(seed: Uint8Array, path: readonly number[]): Uint8A
 }
 
 export type ExitKey = {
-  signer: KeyPairSigner;
-  /** 64 bytes, private seed then public key: the Solana CLI keypair layout. */
-  secretKey: Uint8Array;
+  signer: ExitSigner;
+  /** What the key file holds. */
+  fileText: string;
 };
 
-export async function keyFromWords(phrase: string, path: readonly number[] = EXIT_KEY_PATH): Promise<ExitKey> {
+/** The exit keys these words can stand for, the kind new keys are made as first. */
+export async function exitKeysFromWords(phrase: string): Promise<ExitKey[]> {
+  const ed25519 = await keyFromWords(phrase);
+  // The Solana CLI keypair layout, so the CLI and support tools can read it too.
+  const keys: ExitKey[] = [{ signer: ed25519.signer, fileText: `${JSON.stringify([...ed25519.secretKey])}\n` }];
+  if (mlDsaEnabled()) {
+    const seed = slip10Ed25519(mnemonicToSeedSync(phrase), ML_DSA_EXIT_KEY_PATH);
+    const signer = await mlDsaSignerFromSeed(seed);
+    keys.unshift({ signer, fileText: mlDsaKeyFileText(seed, signer.address) });
+  }
+  return keys;
+}
+
+/** An Ed25519 key. `secretKey` is 64 bytes: private seed, then public key. */
+export async function keyFromWords(
+  phrase: string,
+  path: readonly number[] = EXIT_KEY_PATH,
+): Promise<{ signer: KeyPairSigner; secretKey: Uint8Array }> {
   const seed = slip10Ed25519(mnemonicToSeedSync(phrase), path);
   const probe = await createKeyPairSignerFromPrivateKeyBytes(seed);
   const secretKey = new Uint8Array(64);

@@ -1,6 +1,10 @@
 /** Run with: npm test */
 import assert from 'node:assert/strict';
-import { checkWords, keyFromWords, newWords, slip10Ed25519, EXIT_KEY_PATH, SAFE_WALLET_PATH } from '../src/keys.js';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadKeyFile } from '../src/core.js';
+import { checkWords, exitKeysFromWords, keyFromWords, newWords, slip10Ed25519, EXIT_KEY_PATH, SAFE_WALLET_PATH } from '../src/keys.js';
 
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex');
 
@@ -41,5 +45,31 @@ assert.deepEqual(checkWords(typo), { ok: false, reason: 'unknown-word', position
 const swapped = abandon.split(' ');
 [swapped[0], swapped[11]] = [swapped[11], swapped[0]];
 assert.deepEqual(checkWords(swapped), { ok: false, reason: 'checksum' });
+
+// The words stand for an Ed25519 key only, until ML-DSA-44 is switched on.
+const dir = mkdtempSync(join(tmpdir(), 'exit-keys-'));
+const save = (name: string, text: string) => {
+  writeFileSync(join(dir, name), text);
+  return join(dir, name);
+};
+try {
+  delete process.env.ASTROLABE_TEST_ML_DSA;
+  const off = await exitKeysFromWords(abandon);
+  assert.deepEqual(off.map((key) => key.signer.address), [exit.signer.address]);
+  assert.equal(off[0].fileText, `${JSON.stringify([...exit.secretKey])}\n`);
+  assert.equal((await loadKeyFile(save('ed.json', off[0].fileText))).signer.address, exit.signer.address);
+
+  process.env.ASTROLABE_TEST_ML_DSA = '1';
+  const on = await exitKeysFromWords(abandon);
+  // Pinned: changing the path or the derivation would lose every key made with it.
+  assert.deepEqual(on.map((key) => key.signer.address), ['2wEKRUqdq8TakoUd4DC11S5tzSfV6rVyPKhW9b5uwtz7', exit.signer.address]);
+  const file = save('ml.json', on[0].fileText);
+  assert.equal((await loadKeyFile(file)).signer.address, on[0].signer.address);
+  delete process.env.ASTROLABE_TEST_ML_DSA;
+  await assert.rejects(loadKeyFile(file), { code: 'key-too-new' });
+} finally {
+  delete process.env.ASTROLABE_TEST_ML_DSA;
+  rmSync(dir, { recursive: true });
+}
 
 console.log('keys tests passed');

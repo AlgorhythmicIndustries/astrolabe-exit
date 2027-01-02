@@ -177,6 +177,11 @@ resuming an interrupted exit, Token-2022 extension tokens, sub-accounts above
 - `contextIsolation`, `sandbox`, no Node in the page, navigation and new
   windows blocked, and a CSP with `connect-src 'none'`: the page cannot reach
   the network at all. Only the main process talks to the configured RPC.
+- ML-DSA-44 (quantum-resistant) exit keys are built but switched off, here and
+  in the CLI (`../cli/src/mlDsa.ts`). Once on, setup makes them, and the same 12
+  words open either kind. Until then a key file of that kind is refused with
+  "get the newest copy". The paper safe wallet stays Ed25519: its words must open
+  in a wallet app, and wallets have not agreed on a path for ML-DSA-44.
 - Electron's unused switches are off in the packed app (`electronFuses` in
   `package.json`): it cannot run as plain Node, ignores `NODE_OPTIONS` and the
   `--inspect` debugger flags, and loads code only from `app.asar`. On Mac and

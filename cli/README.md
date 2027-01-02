@@ -13,6 +13,16 @@ npm install
 npm run build
 ```
 
+## ML-DSA-44 keys (switched off)
+
+Solana plans to let quantum-resistant ML-DSA-44 keys sign transactions
+([SIMD-0759](https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0759-typed-transaction-signers.md)).
+The code for such exit keys is in `src/mlDsa.ts` and `encodeV2Transaction` in
+`src/rpc.ts`, but every command refuses them until Solana activates it. Sweeping
+tokens also needs the 8 KB transactions of SIMD-0742. `mlDsa.ts` lists what to
+check before switching it on. `ASTROLABE_TEST_ML_DSA=1` switches it on for tests
+against a validator that has v2 transactions.
+
 ## Inspect Escape State
 
 ```bash
