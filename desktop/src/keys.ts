@@ -15,7 +15,7 @@ import {
   getAddressEncoder,
   type KeyPairSigner,
 } from '@solana/kit';
-import { mlDsaEnabled, mlDsaKeyFileText, mlDsaSignerFromSeed, type ExitSigner } from '../../cli/src/mlDsa.js';
+import { mlDsaKeyFileText, mlDsaSignerFromSeed, type ExitSigner } from '../../cli/src/mlDsa.js';
 
 /** m/44'/501'/7000'/0' — all hardened, as SLIP-0010 Ed25519 requires. */
 export const EXIT_KEY_PATH = [44, 501, 7000, 0] as const;
@@ -56,11 +56,11 @@ export type ExitKey = {
 };
 
 /** The exit keys these words can stand for, the kind new keys are made as first. */
-export async function exitKeysFromWords(phrase: string): Promise<ExitKey[]> {
+export async function exitKeysFromWords(phrase: string, { mlDsa }: { mlDsa: boolean }): Promise<ExitKey[]> {
   const ed25519 = await keyFromWords(phrase);
   // The Solana CLI keypair layout, so the CLI and support tools can read it too.
   const keys: ExitKey[] = [{ signer: ed25519.signer, fileText: `${JSON.stringify([...ed25519.secretKey])}\n` }];
-  if (mlDsaEnabled()) {
+  if (mlDsa) {
     const seed = slip10Ed25519(mnemonicToSeedSync(phrase), ML_DSA_EXIT_KEY_PATH);
     const signer = await mlDsaSignerFromSeed(seed);
     keys.unshift({ signer, fileText: mlDsaKeyFileText(seed, signer.address) });

@@ -13,15 +13,19 @@ npm install
 npm run build
 ```
 
-## ML-DSA-44 keys (switched off)
+## ML-DSA-44 keys (not available yet)
 
 Solana plans to let quantum-resistant ML-DSA-44 keys sign transactions
 ([SIMD-0759](https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0759-typed-transaction-signers.md)).
 The code for such exit keys is in `src/mlDsa.ts` and `encodeV2Transaction` in
-`src/rpc.ts`, but every command refuses them until Solana activates it. Sweeping
-tokens also needs the 8 KB transactions of SIMD-0742. `mlDsa.ts` lists what to
-check before switching it on. `ASTROLABE_TEST_ML_DSA=1` switches it on for tests
-against a validator that has v2 transactions.
+`src/rpc.ts`. Before using such a key, the tool asks the network whether the
+features are active, and refuses the key if not. Both SIMD-0759 and SIMD-0742
+(8 KB transactions, for sweeping tokens) must be.
+
+Solana has not assigned either feature gate yet, so there is nothing to ask
+about and every command refuses these keys. `mlDsa.ts` lists what to check
+before adding the gates to `FEATURE_GATES`. `ASTROLABE_TEST_ML_DSA=1` skips the
+check, for tests against a validator that has v2 transactions.
 
 ## Inspect Escape State
 
@@ -31,7 +35,7 @@ npm start -- show \
   --settings <SETTINGS_PDA>
 ```
 
-The output includes the active destination, pending destination, pending activation timestamp, the Emergency Exit status (with the time its cancel window closes, whether a request is open and whether exit by email is set up), registered signers, the smart account's SOL and token accounts, and a Phoenix trader account when one exists. Liquid token accounts are swept even when they are not the canonical ATA. A Phoenix trader or a Kamino obligation is reported and left in place: those positions are not token balances, and this CLI does not impersonate the emergency-exit oracle.
+The output includes the active destination, pending destination, pending activation timestamp, the settings changes still inside their 72 hours, the Emergency Exit status (with the time its cancel window closes, whether a request is open and whether exit by email is set up), registered signers, the smart account's SOL and token accounts, and a Phoenix trader account when one exists. Liquid token accounts are swept even when they are not the canonical ATA. A Phoenix trader or a Kamino obligation is reported and left in place: those positions are not token balances, and this CLI does not impersonate the emergency-exit oracle.
 
 ## Lock-First Compromise Response
 
@@ -94,6 +98,19 @@ npm start -- cancel-escape-destination \
   --escape-signer ./escape-signer.json
 ```
 
+### Emergency Exit and settings changes
+
+`respond` leaves a waiting Emergency Exit and waiting settings changes alone,
+because either may be your own. Its output says what is still there. Add one or
+both of these to stop them right after the lock:
+
+```bash
+  --cancel-emergency-exit     # stop a waiting exit, or withdraw an open request
+  --cancel-settings-changes   # cancel every waiting settings change
+```
+
+If either cannot be stopped, the sweeps still run and the outcome is `partial`.
+
 The JSON report is rewritten atomically after every checkpoint. Resume safely
 by re-reading current chain state:
 
@@ -133,8 +150,27 @@ timelock, or Inactive/Completed with no open request on an account that has no
 exit by email. It does not look up emailed codes: on an account with exit by
 email it always sends the cancel, which changes nothing if no code is open. An open request's rent is
 refunded to the wallet that paid for it, as the program requires. `respond`
-does not cancel an exit: the exit pays out only to the recovery address
+does not cancel an exit unless you pass `--cancel-emergency-exit`: the exit pays out only to the recovery address
 configured before the lock, and the lock blocks changing it.
+
+## Cancel waiting settings changes
+
+Adding or removing a key, changing the signer policy and replacing the Emergency
+Exit settings wait 72 hours before they apply. Someone with a stolen Admin key
+could use this to remove your Escape key, so check `show`: `settingsChanges`
+lists what waits, each with a `change` number.
+
+```bash
+npm start -- cancel-settings-changes \
+  --rpc https://api.mainnet-beta.solana.com \
+  --settings <SETTINGS_PDA> \
+  --escape-signer ./escape-signer.json \
+  --changes all            # or the numbers from `show`, such as 1,4
+```
+
+This works while the account is compromise-locked and during an exit. The lock
+holds waiting changes back but does not cancel them: once it is cleared, a
+change whose 72 hours have passed can apply at once. Cancel it before you unlock.
 
 ## Escape SOL
 

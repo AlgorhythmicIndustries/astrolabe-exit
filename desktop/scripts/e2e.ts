@@ -8,7 +8,9 @@
  * as its Escape signer (matured destination, a Pending Emergency Exit, SOL +
  * USDC + WSOL + a non-canonical USDC account, exit key left at 0 SOL).
  * Phase 2 opens the account by typing the 12 words and runs every exit
- * action. Both phases drive the real Electron app (src/e2e.ts) under xvfb;
+ * action, after someone with the admin key staged three settings changes.
+ * Phase 3 refills the account with another exit and another change waiting, and
+ * answers the questions "Move everything" then asks. All phases drive the real Electron app (src/e2e.ts) under xvfb;
  * the end state is checked on chain.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -16,16 +18,17 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync,
 import { join } from 'node:path';
 import { generateKeyPair, getAddressEncoder, createSignerFromKeyPair, type Address } from '@solana/kit';
 import { keypairFromFile } from '../../cli/src/keypair.js';
-import { LOCALNET_PROGRAM_ID, deriveEscapeConfig, deriveSmartAccount } from '../../cli/src/lib.js';
+import { LOCALNET_PROGRAM_ID, deriveEmailExitConfig, deriveEscapeConfig, deriveSmartAccount } from '../../cli/src/lib.js';
 import { airdrop, rpc, sendTx, loadKeypairSigner } from '../../../astrolabe-program-v2/sdk/tests/helpers/common.js';
 import { FEE_PAYER_KEYPAIR_PATH } from '../../../astrolabe-program-v2/sdk/tests/helpers/paths.js';
 import { createEd25519SmartAccount } from '../../../astrolabe-program-v2/sdk/tests/helpers/smartAccount.js';
 import { warpEscapeActivationToPast } from '../../../astrolabe-program-v2/sdk/tests/helpers/escape.js';
 import { configureDirectTransferEe, commitEeNonce, loadEeContext } from '../../../astrolabe-program-v2/sdk/tests/helpers/ee.js';
-import { commitAndVerifyEeLocal } from '../../../astrolabe-program-v2/sdk/tests/helpers/eeLocal.js';
+import { commitAndVerifyEeLocal, eeStatusOf } from '../../../astrolabe-program-v2/sdk/tests/helpers/eeLocal.js';
 import { fundTokenAccount } from '../../../astrolabe-program-v2/sdk/tests/helpers/surfpool.js';
-import { applyStagedSettingsChanges, settingsChangesPda } from '../../../astrolabe-program-v2/sdk/tests/helpers/settingsChanges.js';
+import { applyStagedSettingsChanges, fetchSettingsChanges, settingsChangesPda } from '../../../astrolabe-program-v2/sdk/tests/helpers/settingsChanges.js';
 import { getAddSignerAsAuthorityInstruction } from '../../../astrolabe-program-v2/sdk/src/generated/instructions/addSignerAsAuthority.js';
+import { getRemoveSignerAsAuthorityInstruction } from '../../../astrolabe-program-v2/sdk/src/generated/instructions/removeSignerAsAuthority.js';
 import { patchInstructionData } from '../../../astrolabe-program-v2/sdk/src/instructionPatch.js';
 import { withProgramAddress } from '../../../astrolabe-program-v2/sdk/src/programAddress.js';
 
@@ -41,39 +44,71 @@ function keygen(path: string): void {
   if (made.status !== 0) throw new Error(made.stderr || 'solana-keygen failed');
 }
 
-async function addEscapeSigner(settings: Address, escapeSigner: Address): Promise<void> {
+/** Stages a new key. It waits until someone applies it, or the exit key cancels it. */
+async function stageAddKey(settings: Address, key: Address, permissions: number, emergencyExitState?: Address): Promise<void> {
   const admin = await loadKeypairSigner(FEE_PAYER_KEYPAIR_PATH);
   const raw = new Uint8Array(35);
-  raw.set(new Uint8Array(getAddressEncoder().encode(escapeSigner)), 1);
-  raw[34] = 4;
+  raw.set(new Uint8Array(getAddressEncoder().encode(key)), 1);
+  raw[34] = permissions;
   const ix = withProgramAddress(getAddSignerAsAuthorityInstruction, {
     settings, authority: admin, feePayer: admin, systemProgram: '11111111111111111111111111111111' as Address,
     settingsChanges: await settingsChangesPda(settings),
-    keyType: 0, signerKey: raw.slice(1, 34), permissionsMask: 4,
+    ...(emergencyExitState ? { emergencyExitState } : {}), // required once an exit is configured
+    keyType: 0, signerKey: raw.slice(1, 34), permissionsMask: permissions,
   });
   const accounts = [...(ix.accounts ?? [])];
   accounts[0] = { ...accounts[0], role: 1 };
   // Placeholders stay: the settings-changes account is read by position (index 5).
   await sendTx([patchInstructionData({ ...ix, accounts }, 10, raw)], admin);
-  await applyStagedSettingsChanges(settings, admin);
+}
+
+async function addEscapeSigner(settings: Address, escapeSigner: Address): Promise<void> {
+  await stageAddKey(settings, escapeSigner, 4);
+  await applyStagedSettingsChanges(settings, await loadKeypairSigner(FEE_PAYER_KEYPAIR_PATH));
+}
+
+async function stageRemoveKey(settings: Address, key: Address, emergencyExitState?: Address): Promise<void> {
+  const admin = await loadKeypairSigner(FEE_PAYER_KEYPAIR_PATH);
+  const identity = new Uint8Array(getAddressEncoder().encode(key));
+  const ix = withProgramAddress(getRemoveSignerAsAuthorityInstruction, {
+    settings, authority: admin, feePayer: admin, systemProgram: '11111111111111111111111111111111' as Address,
+    settingsChanges: await settingsChangesPda(settings),
+    ...(emergencyExitState ? { emergencyExitState } : {}), // required once an exit is configured
+    identityKey: identity,
+  });
+  const accounts = [...(ix.accounts ?? [])];
+  accounts[0] = { ...accounts[0], role: 1 };
+  await sendTx([patchInstructionData({ ...ix, accounts }, 11, identity)], admin);
+}
+
+async function someKey(): Promise<Address> {
+  return (await createSignerFromKeyPair(await generateKeyPair())).address;
+}
+
+async function waitingBits(settings: Address): Promise<number> {
+  return ((await fetchSettingsChanges(settings))?.changes ?? []).reduce((bits, { change }) => bits | change, 0);
 }
 
 async function setRawTokenAccount(owner: Address, mint: Address, amount: bigint): Promise<Address> {
-  const signer = await createSignerFromKeyPair(await generateKeyPair());
+  const account = await someKey();
   const rent = await rpc.getMinimumBalanceForRentExemption(165n).send();
   const data = Buffer.alloc(165);
   data.set(Buffer.from(getAddressEncoder().encode(mint)), 0);
   data.set(Buffer.from(getAddressEncoder().encode(owner)), 32);
   data.writeBigUInt64LE(amount, 64);
   data[108] = 1;
+  await setAccount(account, TOKEN_PROGRAM, data, Number(rent));
+  return account;
+}
+
+async function setAccount(account: Address, owner: Address, data: Buffer, lamports: number): Promise<void> {
   const response = await fetch(RPC, {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'surfnet_setAccount', params: [signer.address, {
-      lamports: Number(rent), owner: TOKEN_PROGRAM, data: data.toString('hex'), executable: false }] }),
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'surfnet_setAccount', params: [account, {
+      lamports, owner, data: data.toString('hex'), executable: false }] }),
   });
   const body = await response.json() as { error?: { message: string } };
   if (body.error) throw new Error(body.error.message);
-  return signer.address;
 }
 
 async function tokenAmount(owner: Address, mint: Address): Promise<bigint> {
@@ -86,7 +121,7 @@ async function lamportsOf(account: Address): Promise<bigint> {
   return info.value ? info.value.lamports : 0n;
 }
 
-function runApp(phase: 'setup' | 'exit'): void {
+function runApp(phase: 'setup' | 'exit' | 'questions'): void {
   const electron = join(HERE, 'node_modules/.bin/electron');
   const ran = spawnSync('xvfb-run', ['-a', '-s', '-screen 0 1280x1100x24', electron, '--ozone-platform=x11', join(HERE, 'build/e2e.cjs')], {
     cwd: HERE, env: { ...process.env, E2E_DIR: DIR, E2E_PHASE: phase, WAYLAND_DISPLAY: '', XDG_SESSION_TYPE: 'x11' }, encoding: 'utf8', timeout: 600_000,
@@ -176,6 +211,12 @@ async function main(): Promise<void> {
   const admin = await loadKeypairSigner(FEE_PAYER_KEYPAIR_PATH);
   const ee = await loadEeContext(settingsAddress, admin);
   await configureDirectTransferEe(ee);
+  // Someone with the admin key removes the exit key and adds two of their own.
+  // After the exit setup: that helper applies whatever is staged.
+  await stageRemoveKey(settingsAddress, escapeSigner, ee.eeStatePda);
+  await stageAddKey(settingsAddress, await someKey(), 3, ee.eeStatePda);
+  await stageAddKey(settingsAddress, await someKey(), 1, ee.eeStatePda);
+  if (await waitingBits(settingsAddress) !== 7) throw new Error('the three settings changes are not waiting');
   let eeState = 'pending';
   const nonce = crypto.getRandomValues(new Uint8Array(32));
   try {
@@ -215,6 +256,34 @@ async function main(): Promise<void> {
     (await keypairFromFile(nextPath)).address, '0.1'], { encoding: 'utf8' });
   if (sent.status !== 0) throw new Error(`spending from the paper safe wallet failed:\n${sent.stdout}${sent.stderr}`);
   console.log('paper safe wallet: words recovered with solana-keygen spent 0.1 SOL');
+
+  if (await waitingBits(settingsAddress) !== 0) throw new Error('settings changes are still waiting after the exit key cancelled them');
+  // Phase 3: unfreeze with the CLI, then a new exit and a new change arrive.
+  const cli = (...args: string[]) => {
+    const ran = spawnSync('npx', ['tsx', 'src/index.ts', '--rpc', RPC, '--program-id', LOCALNET_PROGRAM_ID, ...args],
+      { cwd: join(HERE, '../cli'), encoding: 'utf8' });
+    if (ran.status !== 0) throw new Error(`CLI ${args[0]} failed:\n${ran.stdout}${ran.stderr}`);
+    return ran.stdout;
+  };
+  cli('set-compromise-lock', '--unlock', '--settings', settingsAddress, '--escape-signer', escapePath);
+  await stageAddKey(settingsAddress, await someKey(), 3, ee.eeStatePda);
+  await stageRemoveKey(settingsAddress, escapeSigner, ee.eeStatePda);
+  const shown = JSON.parse(cli('show', '--settings', settingsAddress)) as { settingsChanges: { change: number; kind: string }[] };
+  if (shown.settingsChanges.map(({ kind }) => kind).join() !== 'add-signer,remove-signer') throw new Error(`CLI show lists ${JSON.stringify(shown.settingsChanges)}`);
+  cli('cancel-settings-changes', '--settings', settingsAddress, '--escape-signer', escapePath, '--changes', '1');
+  if (await waitingBits(settingsAddress) !== 2) throw new Error('the CLI did not cancel exactly the change it was given');
+  if (eeState === 'pending') await commitAndVerifyEeLocal(ee, crypto.getRandomValues(new Uint8Array(32)));
+  else await commitEeNonce(ee, crypto.getRandomValues(new Uint8Array(32)));
+  // Exit by email counts as set up once this account exists; a cancel does not read it.
+  await setAccount(await deriveEmailExitConfig(settingsAddress, LOCALNET_PROGRAM_ID), LOCALNET_PROGRAM_ID, Buffer.alloc(144), 2_000_000);
+  await airdrop(smartAccount, 1);
+  const before = await lamportsOf(destination);
+  runApp('questions');
+  if (await waitingBits(settingsAddress) !== 0) throw new Error('the waiting change survived "No, cancel it"');
+  const exitStatus = await eeStatusOf(ee);
+  if (exitStatus !== 0) throw new Error(`the Emergency Exit survived "No, stop it" (status ${exitStatus})`);
+  if (await lamportsOf(destination) - before < 900_000_000n) throw new Error('the second exit did not move the SOL');
+  console.log('questions: exit stopped, change cancelled, SOL moved');
   console.log('E2E PASSED');
 }
 

@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadKeyFile } from '../src/core.js';
+import { address } from '@solana/kit';
+import { createServer } from 'node:http';
+import { loadKeyFile, MAINNET, networkMlDsaStatus } from '../src/core.js';
 import { checkWords, exitKeysFromWords, keyFromWords, newWords, slip10Ed25519, EXIT_KEY_PATH, SAFE_WALLET_PATH } from '../src/keys.js';
 
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex');
@@ -54,22 +56,45 @@ const save = (name: string, text: string) => {
 };
 try {
   delete process.env.ASTROLABE_TEST_ML_DSA;
-  const off = await exitKeysFromWords(abandon);
+  const off = await exitKeysFromWords(abandon, { mlDsa: false });
   assert.deepEqual(off.map((key) => key.signer.address), [exit.signer.address]);
   assert.equal(off[0].fileText, `${JSON.stringify([...exit.secretKey])}\n`);
-  assert.equal((await loadKeyFile(save('ed.json', off[0].fileText))).signer.address, exit.signer.address);
+  assert.equal((await loadKeyFile(save('ed.json', off[0].fileText), MAINNET)).signer.address, exit.signer.address);
 
   process.env.ASTROLABE_TEST_ML_DSA = '1';
-  const on = await exitKeysFromWords(abandon);
+  const on = await exitKeysFromWords(abandon, { mlDsa: true });
   // Pinned: changing the path or the derivation would lose every key made with it.
   assert.deepEqual(on.map((key) => key.signer.address), ['2wEKRUqdq8TakoUd4DC11S5tzSfV6rVyPKhW9b5uwtz7', exit.signer.address]);
   const file = save('ml.json', on[0].fileText);
-  assert.equal((await loadKeyFile(file)).signer.address, on[0].signer.address);
+  assert.equal((await loadKeyFile(file, MAINNET)).signer.address, on[0].signer.address);
   delete process.env.ASTROLABE_TEST_ML_DSA;
-  await assert.rejects(loadKeyFile(file), { code: 'key-too-new' });
+  await assert.rejects(loadKeyFile(file, MAINNET), { code: 'key-too-new' });
 } finally {
   delete process.env.ASTROLABE_TEST_ML_DSA;
   rmSync(dir, { recursive: true });
 }
+
+// The network's answer about ML-DSA-44, from a stand-in RPC.
+const gate = address('txv1aq4pp281K9um3tnPgkfX8UqtFT6wcVW3hNezGLL');
+let value: unknown;
+const server = createServer((_request, response) => {
+  if (value === 'silent') return;
+  response.setHeader('content-type', 'application/json');
+  response.end(JSON.stringify({ jsonrpc: '2.0', id: '0', result: { context: { slot: 1 }, value } }));
+});
+await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+const stub = { ...MAINNET, rpcUrl: `http://127.0.0.1:${(server.address() as { port: number }).port}` };
+const feature = (data: string) => ({ data: [data, 'base64'], owner: 'Feature111111111111111111111111111111111111', lamports: 1, executable: false, rentEpoch: 0, space: 9 });
+value = feature('AYCCphoAAAAA');
+assert.equal(await networkMlDsaStatus(stub, [gate]), 'active');
+value = feature('AAAAAAAAAAAA');
+assert.equal(await networkMlDsaStatus(stub, [gate]), 'inactive');
+value = null;
+assert.equal(await networkMlDsaStatus(stub, [gate]), 'inactive');
+value = 'silent';
+assert.equal(await networkMlDsaStatus(stub, [gate]), 'unknown');
+server.closeAllConnections();
+server.close();
+assert.equal(await networkMlDsaStatus(stub, [gate]), 'unknown');
 
 console.log('keys tests passed');

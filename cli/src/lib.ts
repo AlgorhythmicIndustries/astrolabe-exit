@@ -20,6 +20,8 @@ import {
   DISCRIMINATOR_SET_COMPROMISE_LOCK,
   EE_REQUEST_CREATED_AT_OFFSET,
   EE_REQUEST_PAYER_OFFSET,
+  EE_STATE_COMMIT_COUNTER_OFFSET,
+  EE_STATE_CONFIG_UPDATED_AT_OFFSET,
   EE_STATE_STATUS_OFFSET,
   EE_STATE_TIMELOCK_DURATION_OFFSET,
   EE_STATE_TIMELOCK_START_OFFSET,
@@ -68,6 +70,7 @@ export {
   PendingAssetKind,
 } from './pending.js';
 export * from './pendingActivity.js';
+export * from './settingsChanges.js';
 export * from './venues.js';
 
 export type SettingsSigner = {
@@ -484,6 +487,8 @@ export type EmergencyExitState = {
   timelockDuration: number;
   /** Unix seconds; 0 when no exit is running. */
   timelockStart: bigint;
+  configUpdatedAt: bigint;
+  commitCounter: number;
 };
 
 export type EmergencyExitRequest = {
@@ -511,6 +516,8 @@ export function parseEmergencyExitState(data: Buffer): EmergencyExitState {
     status,
     timelockDuration: data.readUInt32LE(EE_STATE_TIMELOCK_DURATION_OFFSET),
     timelockStart: data.readBigInt64LE(EE_STATE_TIMELOCK_START_OFFSET),
+    configUpdatedAt: data.readBigInt64LE(EE_STATE_CONFIG_UPDATED_AT_OFFSET),
+    commitCounter: data.readUInt32LE(EE_STATE_COMMIT_COUNTER_OFFSET),
   };
 }
 

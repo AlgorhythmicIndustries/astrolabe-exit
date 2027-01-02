@@ -11,11 +11,12 @@ import {
   getAddressEncoder,
   isOffCurveAddress,
   verifySignature,
+  type Address,
   type Instruction,
   type SignatureBytes,
 } from '@solana/kit';
 import { keypairFromFile } from '../src/keypair.js';
-import { mlDsaEnabled, mlDsaKeyFileText, mlDsaSignerFromSeed } from '../src/mlDsa.js';
+import { mlDsaKeyFileText, mlDsaSignerFromSeed, mlDsaStatus } from '../src/mlDsa.js';
 import { encodeV2Transaction } from '../src/rpc.js';
 
 const SEED = Uint8Array.from({ length: 32 }, (_, i) => i);
@@ -90,6 +91,38 @@ describe('ML-DSA-44 exit keys', () => {
   });
 });
 
+const FEATURE_OWNER = address('Feature111111111111111111111111111111111111');
+const GATE = address('txv1aq4pp281K9um3tnPgkfX8UqtFT6wcVW3hNezGLL');
+const OTHER_GATE = address('SysvarC1ock11111111111111111111111111111111');
+// SIMD-0385's gate as mainnet held it on 2027-01-02.
+const ACTIVE = Buffer.from('AYCCphoAAAAA', 'base64');
+
+function network(accounts: Record<string, Uint8Array>, owner = FEATURE_OWNER) {
+  return {
+    getAccountInfo: async (key: Address) => (accounts[key] ? { data: accounts[key], owner, lamports: 1 } : null),
+  };
+}
+
+describe('mlDsaStatus', () => {
+  const both = [GATE, OTHER_GATE];
+
+  it('is active only once every gate is', async () => {
+    expect(await mlDsaStatus(network({ [GATE]: ACTIVE, [OTHER_GATE]: ACTIVE }), both)).toBe('active');
+    expect(await mlDsaStatus(network({ [GATE]: ACTIVE }), both)).toBe('inactive');
+    expect(await mlDsaStatus(network({ [GATE]: ACTIVE, [OTHER_GATE]: new Uint8Array(9) }), both)).toBe('inactive');
+  });
+
+  it('ignores an account the feature program does not own', async () => {
+    expect(await mlDsaStatus(network({ [GATE]: ACTIVE }, OTHER_GATE), [GATE])).toBe('inactive');
+  });
+
+  it('is unsupported without gates, and passes on a network failure', async () => {
+    expect(await mlDsaStatus(network({}), [])).toBe('unsupported');
+    const down = { getAccountInfo: async () => { throw new Error('fetch failed'); } };
+    await expect(mlDsaStatus(down, [GATE])).rejects.toThrow('fetch failed');
+  });
+});
+
 describe('ML-DSA-44 key files', () => {
   let dir: string;
   let path: string;
@@ -102,22 +135,21 @@ describe('ML-DSA-44 key files', () => {
     rmSync(dir, { recursive: true });
   });
 
-  it('are refused while Solana has not activated them', async () => {
+  it('are refused by a build that does not know the feature gates', async () => {
     const { address: key } = await mlDsaSignerFromSeed(SEED);
     writeFileSync(path, mlDsaKeyFileText(SEED, key));
-    expect(mlDsaEnabled()).toBe(false);
-    await expect(keypairFromFile(path)).rejects.toThrow(/do not work on Solana yet/);
+    await expect(keypairFromFile(path, network({}))).rejects.toThrow(/does not support ML-DSA-44/);
   });
 
   it('load when switched on, and only if the seed gives the address in the file', async () => {
     vi.stubEnv('ASTROLABE_TEST_ML_DSA', '1');
     const { address: key } = await mlDsaSignerFromSeed(SEED);
     writeFileSync(path, mlDsaKeyFileText(SEED, key));
-    expect((await keypairFromFile(path)).address).toBe(key);
+    expect((await keypairFromFile(path, network({}))).address).toBe(key);
 
     writeFileSync(path, mlDsaKeyFileText(new Uint8Array(32).fill(1), key));
-    await expect(keypairFromFile(path)).rejects.toThrow(/its seed gives/);
+    await expect(keypairFromFile(path, network({}))).rejects.toThrow(/its seed gives/);
     writeFileSync(path, mlDsaKeyFileText(SEED.slice(1), key));
-    await expect(keypairFromFile(path)).rejects.toThrow(/damaged/);
+    await expect(keypairFromFile(path, network({}))).rejects.toThrow(/damaged/);
   });
 });

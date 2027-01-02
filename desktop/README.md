@@ -119,11 +119,12 @@ else is under **More options**.
 |---|---|
 | `show` | Account screen (balances, safe wallet, freeze state, investments it cannot move, Emergency Exit state) |
 | `list-pending` | "Transfers waiting to go out" on the account screen and in More options |
-| `respond` (+ `--cancel/--keep-escape-destination`, `--account-indices`, `--report`, `--resume`) | Move everything. Indices are found automatically; the report is saved after every step in the app's data folder, and an unfinished run resumes on the next press |
-| `set-compromise-lock` (+ `--unlock`) | Freeze / Unfreeze |
+| `respond` (+ `--cancel/--keep-escape-destination`, `--cancel-emergency-exit`, `--cancel-settings-changes`, `--account-indices`, `--report`, `--resume`) | Move everything. It asks first whether a waiting Emergency Exit or settings change is yours. Sub-accounts 0–3 are found automatically, others with More options → Network and account details; the report is saved after every step in the app's data folder, and an unfinished run resumes on the next press |
+| `set-compromise-lock` (+ `--unlock`) | Freeze / Unfreeze. Unfreezing first shows any waiting change it would let through, and can cancel them in the same transaction |
+| `cancel-settings-changes` | Account screen warning → Review these changes, or More options → Waiting changes to your account |
 | `cancel-escape-destination` | More options → Safe wallet → Block this wallet. A change that already took effect is blocked by freezing first, in the same transaction (the program only allows it under the lock, ZB9-04) |
 | `cancel-pending-send` / `cancel-pending-offramp` | More options → Stop a waiting transfer |
-| `cancel-emergency-exit` | Account screen warning → Stop the Emergency Exit (or Withdraw the request) |
+| `cancel-emergency-exit` | Account screen warning → Stop the Emergency Exit (or Withdraw the request). More options → Emergency Exit → Cancel unused codes ends emailed codes |
 | `escape-sol` / `escape-token` (+ amount, Token-2022) | More options → Move one balance. Creates the destination token account if needed |
 | `configure-destination` | More options → Set up a new safe wallet (asks for the admin key file) |
 | `--fee-payer` | More options → Network fees → Use another key to pay; also offered on the fee screen |
@@ -177,10 +178,13 @@ resuming an interrupted exit, Token-2022 extension tokens, sub-accounts above
 - `contextIsolation`, `sandbox`, no Node in the page, navigation and new
   windows blocked, and a CSP with `connect-src 'none'`: the page cannot reach
   the network at all. Only the main process talks to the configured RPC.
-- ML-DSA-44 (quantum-resistant) exit keys are built but switched off, here and
-  in the CLI (`../cli/src/mlDsa.ts`). Once on, setup makes them, and the same 12
-  words open either kind. Until then a key file of that kind is refused with
-  "get the newest copy". The paper safe wallet stays Ed25519: its words must open
+- ML-DSA-44 (quantum-resistant) exit keys are built, here and in the CLI
+  (`../cli/src/mlDsa.ts`), but off: Solana has not assigned their feature gates.
+  Once a release has the gates, the app asks the network whether they are
+  active. Setup makes an ML-DSA-44 key only on a clear yes, and otherwise an
+  Ed25519 key. The same 12 words open either kind. A key file of that kind is
+  refused if the gates are not active; if the network does not answer, it opens,
+  so a failed check cannot block an exit. The paper safe wallet stays Ed25519: its words must open
   in a wallet app, and wallets have not agreed on a path for ML-DSA-44.
 - Electron's unused switches are off in the packed app (`electronFuses` in
   `package.json`): it cannot run as plain Node, ignores `NODE_OPTIONS` and the

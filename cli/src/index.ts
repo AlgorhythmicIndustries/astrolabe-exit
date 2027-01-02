@@ -27,6 +27,7 @@ import {
   buildCancelEmergencyExitInstruction,
   buildCancelEscapeDestinationInstruction,
   buildCancelPendingInstruction,
+  buildCancelSettingsChangesInstruction,
   buildConfigureEscapeDestinationInstruction,
   buildExecuteEscapeSolInstruction,
   buildExecuteEscapeTokenInstruction,
@@ -45,6 +46,8 @@ import {
   fetchEmergencyExit,
   fetchOptionalEscapeConfig,
   fetchSettings,
+  fetchSettingsChanges,
+  isOvertaken,
   parseAccountIndex,
   parseAccountIndices,
   parseAmount,
@@ -53,6 +56,7 @@ import {
   warnInvalidEscapeSigners,
   type EscapeConfig,
   type PendingCancelKind,
+  type SettingsChanges,
   type SettingsSigner,
 } from './lib.js';
 import {
@@ -97,8 +101,8 @@ function programIdFrom(options: CliOptions): Address {
 
 async function loadEscapeContext(globals: CliOptions, options: SignerOptions): Promise<EscapeContext> {
   const { rpc, exitRpc } = createExitRpc(globals.rpc);
-  const escapeSigner = await keypairFromFile(options.escapeSigner);
-  const feePayer = options.feePayer ? await keypairFromFile(options.feePayer) : escapeSigner;
+  const escapeSigner = await keypairFromFile(options.escapeSigner, exitRpc);
+  const feePayer = options.feePayer ? await keypairFromFile(options.feePayer, exitRpc) : escapeSigner;
   return {
     programId: programIdFrom(globals),
     rpc,
@@ -253,6 +257,31 @@ function readResponseReport(path: string): CompromiseResponseReport {
   return JSON.parse(readFileSync(path, 'utf8')) as CompromiseResponseReport;
 }
 
+/** Plain JSON for `show` and `respond`: one entry per waiting settings change. */
+function describeSettingsChanges(
+  { changes }: SettingsChanges,
+  exit: Awaited<ReturnType<typeof fetchEmergencyExit>>['state'],
+) {
+  return changes.map((change) => ({
+    ...change,
+    readyAt: change.readyAt.toString(),
+    ...(change.kind === 'exit-settings' ? { bound: undefined, overtakenByExit: isOvertaken(change, exit) } : {}),
+  }));
+}
+
+/** `all`, or the `change` numbers that `show` prints, comma-separated. */
+function parseChangeBits(value: string, waiting: SettingsChanges['changes']): number {
+  const all = waiting.reduce((bits, { change }) => bits | change, 0);
+  if (value === 'all') return all;
+  return value.split(',').reduce((bits, part) => {
+    const change = Number(part.trim());
+    if (!waiting.some((entry) => entry.change === change)) {
+      throw new Error(`No settings change ${part.trim()} is waiting.`);
+    }
+    return bits | change;
+  }, 0);
+}
+
 const program = new Command();
 
 program
@@ -305,11 +334,12 @@ program
         new Uint8Array([0, 0]),
       ],
     });
-    const [phoenix, kaminoObligations, kaminoVaultFarms, exit] = await Promise.all([
+    const [phoenix, kaminoObligations, kaminoVaultFarms, exit, settingsChanges] = await Promise.all([
       exitRpc.getAccountInfo(phoenixTrader),
       discoverKaminoObligations(exitRpc, smartAccount),
       discoverKaminoVaultFarms(exitRpc, smartAccount),
       fetchEmergencyExit(exitRpc, settings, programIdFrom(globals)),
+      fetchSettingsChanges(exitRpc, settings, programIdFrom(globals)),
     ]);
     const cancelDeadline = exit.state ? emergencyExitCancelDeadline(exit.state) : null;
     let active: Address | null = null;
@@ -336,6 +366,7 @@ program
             emailExitSetUp: exit.emailExitSetUp,
           }
         : null,
+      settingsChanges: describeSettingsChanges(settingsChanges, exit.state),
       destination: config?.destination ?? null,
       pendingDestination: config?.pendingDestination ?? null,
       pendingActivationTs: config ? config.pendingActivationTs.toString() : null,
@@ -399,6 +430,8 @@ program
   .option('--account-indices <csv>', 'Smart account indices to sweep (pending indices are added)', '0')
   .option('--cancel-escape-destination <address>', 'Cancel this pending escape destination before sweeping')
   .option('--keep-escape-destination <address>', 'Keep this pending escape destination; sweeps may promote it')
+  .option('--cancel-emergency-exit', 'Also stop a waiting Emergency Exit or exit request')
+  .option('--cancel-settings-changes', 'Also cancel every waiting settings change')
   .option('--report <path>', 'Machine-readable checkpoint report path')
   .option('--resume <path>', 'Resume from a prior machine-readable report')
   .action(async (options) => {
@@ -418,6 +451,8 @@ program
       feePayer: context.feePayer,
       accountIndices: parseAccountIndices(options.accountIndices),
       escapeDestinationDecision,
+      cancelEmergencyExit: Boolean(options.cancelEmergencyExit),
+      cancelSettingsChanges: options.cancelSettingsChanges ? 'all' : undefined,
       resumeReport,
       onReport: (checkpoint) => writeReportAtomic(reportPath, checkpoint),
       submit: (instructions) => sendAndConfirmInstructions({
@@ -427,6 +462,10 @@ program
         signers: context.signers,
       }),
     });
+    const [exit, waiting] = await Promise.all([
+      fetchEmergencyExit(context.exitRpc, context.settings, context.programId).catch(() => null),
+      fetchSettingsChanges(context.exitRpc, context.settings, context.programId).catch(() => null),
+    ]);
     console.log(JSON.stringify({
       outcome: report.outcome,
       report: reportPath,
@@ -437,6 +476,9 @@ program
         + (report.remainingPending?.offramps.length ?? 0),
       failedOperations: report.operations.filter((operation) =>
         operation.attempt === report.attempt && operation.status === 'failed').length,
+      // Left alone unless asked for, so say what is still there.
+      emergencyExitStatus: exit?.state?.status ?? null,
+      settingsChangesWaiting: waiting && exit ? describeSettingsChanges(waiting, exit.state) : null,
     }, null, 2));
     if (report.outcome !== 'complete') {
       process.exitCode = 2;
@@ -513,6 +555,35 @@ program
         requestRentRefundedTo: exit.request?.requestPayer ?? null,
       }, null, 2));
     }
+  });
+
+program
+  .command('cancel-settings-changes')
+  .description('Cancel settings changes that still wait out their 72 hours: keys being added or removed, the signer policy, new Emergency Exit settings. Works while the account is compromise-locked and during an exit. `show` lists them.')
+  .requiredOption('--settings <address>', 'Settings PDA')
+  .requiredOption('--changes <list>', '"all", or comma-separated `change` numbers from `show`')
+  .requiredOption('--escape-signer <path>', 'Ed25519 Escape signer keypair')
+  .option('--fee-payer <path>', 'Fee payer keypair; defaults to escape signer')
+  .option('--dry-run', 'Print a base64 transaction instead of submitting')
+  .action(async (options) => {
+    const context = await loadEscapeContext(program.opts<CliOptions>(), options);
+    const [{ signers }, waiting] = await Promise.all([
+      fetchSettings(context.exitRpc, context.settings),
+      fetchSettingsChanges(context.exitRpc, context.settings, context.programId),
+    ]);
+    assertEd25519EscapeSigner(signers, context.escapeSigner.address);
+    if (!waiting.rentPayer || waiting.changes.length === 0) {
+      throw new Error('No settings changes are waiting.');
+    }
+    await sendOrPrint(context, buildCancelSettingsChangesInstruction({
+      programId: context.programId,
+      settings: context.settings,
+      settingsChanges: waiting.address,
+      escapeSigner: context.escapeSigner.address,
+      feePayer: context.feePayer.address,
+      rentPayer: waiting.rentPayer,
+      bits: parseChangeBits(options.changes, waiting.changes),
+    }), options.dryRun);
   });
 
 program
