@@ -7,16 +7,15 @@ import {
   address,
   createKeyPairSignerFromBytes,
   getBase58Encoder,
-  getBase64EncodedWireTransaction,
   getProgramDerivedAddress,
   type Address,
   type Instruction,
-  type KeyPairSigner,
   type Rpc,
   type SolanaRpcApi,
 } from '@solana/kit';
 import { Buffer } from 'node:buffer';
 import { readFileSync } from 'node:fs';
+import { isMlDsaKeyFile, mlDsaEnabled, mlDsaSignerFromKeyFile, type ExitSigner } from '../../cli/src/mlDsa.js';
 import {
   DEFAULT_PROGRAM_ID,
   LOCALNET_PROGRAM_ID,
@@ -102,7 +101,7 @@ const KNOWN_TOKENS: Record<string, string> = {
 // ---------------------------------------------------------------- key files
 
 export type LoadedKey = {
-  signer: KeyPairSigner;
+  signer: ExitSigner;
   /** An exit kit can name its account and network, so nothing else is asked for. */
   hints: { settings?: Address; network?: Network };
 };
@@ -110,7 +109,7 @@ export type LoadedKey = {
 /**
  * Accepts a Solana CLI keypair (JSON byte array), an exit kit
  * (`{ secretKey, settings?, rpcUrl?, programId? }`), or a base58 secret key
- * as exported by wallet apps.
+ * as exported by wallet apps. ML-DSA-44 key files only when switched on.
  */
 export async function loadKeyFile(path: string): Promise<LoadedKey> {
   const text = readFileSync(path, 'utf8').trim();
@@ -119,6 +118,12 @@ export async function loadKeyFile(path: string): Promise<LoadedKey> {
     parsed = JSON.parse(text);
   } catch {
     parsed = text;
+  }
+  if (isMlDsaKeyFile(parsed)) {
+    if (!mlDsaEnabled()) {
+      throw new UserError('key-too-new', 'This copy of the app cannot use this kind of exit key. Get the newest copy, and check it in Astrolabe Settings before you open it.');
+    }
+    return { signer: await mlDsaSignerFromKeyFile(parsed), hints: {} };
   }
   let bytes: Uint8Array;
   const hints: LoadedKey['hints'] = {};
@@ -161,13 +166,13 @@ export type Session = {
   programId: Address;
   rpc: Rpc<SolanaRpcApi>;
   exitRpc: ExitRpc;
-  escapeSigner: KeyPairSigner;
-  feePayer: KeyPairSigner;
+  escapeSigner: ExitSigner;
+  feePayer: ExitSigner;
   settings: Address;
   accountIndices: number[];
 };
 
-export function signersOf(session: Session): KeyPairSigner[] {
+export function signersOf(session: Session): ExitSigner[] {
   return session.feePayer.address === session.escapeSigner.address
     ? [session.feePayer]
     : [session.feePayer, session.escapeSigner];
@@ -265,9 +270,9 @@ async function discoverIndices(exitRpc: ExitRpc, settings: Address, programId: A
 
 export async function openSession(params: {
   network: Network;
-  escapeSigner: KeyPairSigner;
+  escapeSigner: ExitSigner;
   settings: Address;
-  feePayer?: KeyPairSigner;
+  feePayer?: ExitSigner;
 }): Promise<Session> {
   const { rpc, exitRpc, programId } = connect(params.network);
   return {
@@ -522,7 +527,7 @@ async function sendOrPrepare(
   session: Session,
   instructions: Instruction[],
   prepareOnly: boolean,
-  extraSigners: KeyPairSigner[] = [],
+  extraSigners: ExitSigner[] = [],
 ): Promise<ActionResult> {
   const signers = [...signersOf(session)];
   for (const signer of extraSigners) {
@@ -530,8 +535,7 @@ async function sendOrPrepare(
   }
   const request = { rpc: session.rpc, instructions, feePayer: session.feePayer, signers };
   if (prepareOnly) {
-    const { signed } = await signInstructions(request);
-    return { preparedTransaction: getBase64EncodedWireTransaction(signed) };
+    return { preparedTransaction: (await signInstructions(request)).wire };
   }
   return { signature: await sendAndConfirmInstructions(request) };
 }
@@ -722,7 +726,7 @@ export async function cancelEmergencyExit(session: Session, prepareOnly = false)
 /** Stages a safe wallet. Needs the account's Admin key, not the exit key. */
 export async function configureDestination(
   session: Session,
-  admin: KeyPairSigner,
+  admin: ExitSigner,
   destination: Address,
   prepareOnly = false,
 ): Promise<ActionResult> {
@@ -780,4 +784,4 @@ export async function moveEverything(session: Session, params: {
   });
 }
 
-export { parseEscapeConfig, WRAPPED_SOL_MINT };
+export { fetchSettings, parseEscapeConfig, WRAPPED_SOL_MINT };

@@ -3,8 +3,8 @@ import {
   address,
   type Address,
   type Instruction,
-  type KeyPairSigner,
 } from '@solana/kit';
+import type { ExitSigner } from './mlDsa.js';
 import { Buffer } from 'node:buffer';
 import {
   ASSOCIATED_TOKEN_PROGRAM_ID,
@@ -111,8 +111,8 @@ export type RunCompromiseResponseParams = {
   rpcUrl: string;
   programId: Address;
   settings: Address;
-  escapeSigner: KeyPairSigner;
-  feePayer: KeyPairSigner;
+  escapeSigner: ExitSigner;
+  feePayer: ExitSigner;
   accountIndices: number[];
   submit: ResponseSubmit;
   escapeDestinationDecision?: EscapeDestinationDecision;

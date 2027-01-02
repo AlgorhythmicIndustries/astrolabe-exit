@@ -2,20 +2,26 @@ import {
   address,
   addSignersToTransactionMessage,
   appendTransactionMessageInstructions,
+  compileTransaction,
   createSolanaRpc,
   createTransactionMessage,
   getBase64EncodedWireTransaction,
   pipe,
+  setTransactionMessageConfig,
+  setTransactionMessageFeePayer,
   setTransactionMessageFeePayerSigner,
   setTransactionMessageLifetimeUsingBlockhash,
+  signBytes,
   signTransactionMessageWithSigners,
   type Address,
   type Base58EncodedBytes,
+  type Base64EncodedWireTransaction,
   type Instruction,
   type KeyPairSigner,
   type Rpc,
   type SolanaRpcApi,
 } from '@solana/kit';
+import { isMlDsaSigner, type ExitSigner } from './mlDsa.js';
 
 export type AccountInfo = {
   data: Uint8Array;
@@ -145,39 +151,93 @@ export async function confirmSignature(
   }
 }
 
+/** What v0 gives a transaction without compute-budget instructions. v1 and v2 default to zero. */
+const COMPUTE_UNITS_PER_INSTRUCTION = 200_000;
+const MAX_COMPUTE_UNITS = 1_400_000;
+const LOADED_ACCOUNTS_DATA_LIMIT = 64 * 1024 * 1024;
+
+/** SIMD-0759: v2 is the v1 message with this version byte, then typed signatures. */
+const V1_VERSION_BYTE = 129;
+const V2_VERSION_BYTE = 130;
+const ED25519_SCHEME = 0;
+
+/** A v2 transaction, which ML-DSA-44 signers need. Kit's releases cannot build one yet. */
+export async function encodeV2Transaction(params: {
+  instructions: Instruction[];
+  feePayer: ExitSigner;
+  signers: ExitSigner[];
+  lifetime: Parameters<typeof setTransactionMessageLifetimeUsingBlockhash>[0];
+}): Promise<Uint8Array> {
+  const compiled = compileTransaction(pipe(
+    createTransactionMessage({ version: 1 }),
+    (tx) => setTransactionMessageFeePayer(params.feePayer.address, tx),
+    (tx) => setTransactionMessageLifetimeUsingBlockhash(params.lifetime, tx),
+    (tx) => setTransactionMessageConfig({
+      computeUnitLimit: Math.min(params.instructions.length * COMPUTE_UNITS_PER_INSTRUCTION, MAX_COMPUTE_UNITS),
+      loadedAccountsDataSizeLimit: LOADED_ACCOUNTS_DATA_LIMIT,
+    }, tx),
+    (tx) => appendTransactionMessageInstructions(params.instructions, tx),
+  ));
+  const message = new Uint8Array(compiled.messageBytes);
+  if (message[0] !== V1_VERSION_BYTE) throw new Error(`Expected a v1 message, got version byte ${message[0]}.`);
+  message[0] = V2_VERSION_BYTE;
+
+  const available = [params.feePayer, ...params.signers];
+  const parts: Uint8Array[] = [message];
+  // Kit keeps this map in the message's signer order.
+  for (const required of Object.keys(compiled.signatures)) {
+    const signer = available.find((candidate) => candidate.address === required);
+    if (!signer) throw new Error(`Missing the key that signs for ${required}.`);
+    if (isMlDsaSigner(signer)) {
+      parts.push(Uint8Array.of(signer.scheme, signer.bump), signer.publicKey, signer.sign(message));
+    } else {
+      parts.push(Uint8Array.of(ED25519_SCHEME), await signBytes(signer.keyPair.privateKey, message));
+    }
+  }
+  return new Uint8Array(Buffer.concat(parts));
+}
+
 export async function signInstructions(params: {
   rpc: Rpc<SolanaRpcApi>;
   instructions: Instruction[];
-  feePayer: KeyPairSigner;
-  signers: KeyPairSigner[];
+  feePayer: ExitSigner;
+  signers: ExitSigner[];
 }): Promise<{
-  signed: Awaited<ReturnType<typeof signTransactionMessageWithSigners>>;
+  /** The signed transaction, base64. */
+  wire: Base64EncodedWireTransaction;
   lastValidBlockHeight: bigint;
 }> {
   const { value: latestBlockhash } = await params.rpc
     .getLatestBlockhash({ commitment: EXIT_RPC_COMMITMENT })
     .send();
+  const { lastValidBlockHeight } = latestBlockhash;
+  const { feePayer, signers } = params;
+  const keypairs = signers.filter((signer) => !isMlDsaSigner(signer)) as KeyPairSigner[];
+  if (isMlDsaSigner(feePayer) || keypairs.length !== signers.length) {
+    const bytes = await encodeV2Transaction({ ...params, lifetime: latestBlockhash });
+    return { wire: Buffer.from(bytes).toString('base64') as Base64EncodedWireTransaction, lastValidBlockHeight };
+  }
   const message = pipe(
     createTransactionMessage({ version: 0 }),
-    (tx) => setTransactionMessageFeePayerSigner(params.feePayer, tx),
+    (tx) => setTransactionMessageFeePayerSigner(feePayer, tx),
     (tx) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, tx),
     (tx) => appendTransactionMessageInstructions(params.instructions, tx),
-    (tx) => addSignersToTransactionMessage(params.signers, tx),
+    (tx) => addSignersToTransactionMessage(keypairs, tx),
   );
   return {
-    signed: await signTransactionMessageWithSigners(message),
-    lastValidBlockHeight: latestBlockhash.lastValidBlockHeight,
+    wire: getBase64EncodedWireTransaction(await signTransactionMessageWithSigners(message)),
+    lastValidBlockHeight,
   };
 }
 
 export async function sendAndConfirmInstructions(params: {
   rpc: Rpc<SolanaRpcApi>;
   instructions: Instruction[];
-  feePayer: KeyPairSigner;
-  signers: KeyPairSigner[];
+  feePayer: ExitSigner;
+  signers: ExitSigner[];
 }): Promise<string> {
-  const { signed, lastValidBlockHeight } = await signInstructions(params);
-  const signature = await params.rpc.sendTransaction(getBase64EncodedWireTransaction(signed), {
+  const { wire, lastValidBlockHeight } = await signInstructions(params);
+  const signature = await params.rpc.sendTransaction(wire, {
     encoding: 'base64',
     preflightCommitment: EXIT_RPC_COMMITMENT,
   }).send();

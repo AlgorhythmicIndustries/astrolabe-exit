@@ -3,12 +3,13 @@
  * receives addresses, balances and results, never key material.
  */
 import { BrowserWindow, app, clipboard, dialog, ipcMain, shell, type WebContents } from 'electron';
-import { address, type Address, type KeyPairSigner } from '@solana/kit';
+import { address, type Address } from '@solana/kit';
+import type { ExitSigner } from '../../cli/src/mlDsa.js';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import QRCode from 'qrcode';
 import { BUILD_EPOCH, copyAge } from './age.js';
-import { checkWords, keyFromWords, newWords, SAFE_WALLET_PATH, type ExitKey } from './keys.js';
+import { checkWords, exitKeysFromWords, keyFromWords, newWords, SAFE_WALLET_PATH, type ExitKey } from './keys.js';
 import { backupSheetHtml, safeWalletSheetHtml } from './sheet.js';
 import {
   LOCAL,
@@ -19,6 +20,7 @@ import {
   cancelPending,
   configureDestination,
   connect,
+  fetchSettings,
   findAccounts,
   isLocalNetwork,
   loadKeyFile,
@@ -44,8 +46,10 @@ export type StartOptions = {
 
 type State = {
   network: Network;
-  escapeSigner: KeyPairSigner | null;
-  feePayer: KeyPairSigner | null;
+  escapeSigner: ExitSigner | null;
+  /** Every key the typed words can stand for; empty when a file was opened. */
+  wordKeys: ExitSigner[];
+  feePayer: ExitSigner | null;
   settingsHint: Address | null;
   session: Session | null;
   lastReport: CompromiseResponseReport | null;
@@ -62,6 +66,7 @@ type State = {
 const state: State = {
   network: MAINNET,
   escapeSigner: null,
+  wordKeys: [],
   feePayer: null,
   settingsHint: null,
   session: null,
@@ -279,6 +284,7 @@ function registerIpc(window: BrowserWindow, options: StartOptions): void {
     if (!path) return { status: 'cancelled' as const };
     const loaded = await loadKeyFile(path);
     state.escapeSigner = loaded.signer;
+    state.wordKeys = [];
     state.settingsHint = loaded.hints.settings ?? null;
     if (loaded.hints.network) state.network = loaded.hints.network;
     return locateAccount();
@@ -287,15 +293,22 @@ function registerIpc(window: BrowserWindow, options: StartOptions): void {
 
   handle('key:words', async (input: string[]) => {
     const checked = checkedWords(input);
-    state.escapeSigner = (await keyFromWords(checked.phrase)).signer;
     state.settingsHint = null;
-    return locateAccount();
+    // The words do not say which kind of key was registered, so look for each.
+    state.wordKeys = (await exitKeysFromWords(checked.phrase)).map((key) => key.signer);
+    let result: Awaited<ReturnType<typeof locateAccount>> | undefined;
+    for (const signer of state.wordKeys) {
+      state.escapeSigner = signer;
+      result = await locateAccount();
+      if (result.status !== 'not-found') break;
+    }
+    return result!;
   });
 
   // ---- Setup: create the exit key on this computer. Astrolabe never sees it.
   handle('setup:create', async () => {
     const words = newWords();
-    const key = await keyFromWords(words.join(' '));
+    const [key] = await exitKeysFromWords(words.join(' '));
     state.setup = { ...key, words, savedPath: null };
     return { words, address: key.signer.address };
   });
@@ -309,8 +322,7 @@ function registerIpc(window: BrowserWindow, options: StartOptions): void {
     if (!setup) throw new UserError('no-setup', 'Create your exit key first.');
     const path = await pick('save-key');
     if (!path) return null;
-    // A plain Solana keypair file, so the CLI and support tools can read it too.
-    writeFileSync(path, `${JSON.stringify([...setup.secretKey])}\n`, { mode: 0o600 });
+    writeFileSync(path, setup.fileText, { mode: 0o600 });
     setup.savedPath = path;
     setup.words = null;
     return path;
@@ -319,6 +331,7 @@ function registerIpc(window: BrowserWindow, options: StartOptions): void {
     const setup = state.setup;
     if (!setup) throw new UserError('no-setup', 'Create your exit key first.');
     state.escapeSigner = setup.signer;
+    state.wordKeys = [];
     state.settingsHint = null;
     const result = await locateAccount();
     if (result.status === 'ready' || result.status === 'choose') state.setup = null;
@@ -370,11 +383,18 @@ function registerIpc(window: BrowserWindow, options: StartOptions): void {
     } catch {
       throw new UserError('bad-address', 'That is not a valid account address. Check it and try again.');
     }
+    if (state.wordKeys.length > 1) {
+      const { exitRpc } = connect(state.network);
+      const { signers } = await fetchSettings(exitRpc, parsed);
+      const registered = state.wordKeys.find((key) => signers.some((signer) => signer.identity === key.address));
+      if (registered) state.escapeSigner = registered;
+    }
     return openAccount(parsed);
   });
   handle('key:forget', async () => {
     state.setup = null;
     state.escapeSigner = null;
+    state.wordKeys = [];
     state.feePayer = null;
     state.session = null;
     state.settingsHint = null;

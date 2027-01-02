@@ -3,17 +3,16 @@
 import { Command } from 'commander';
 import {
   address,
-  getBase64EncodedWireTransaction,
   getProgramDerivedAddress,
   type Address,
   type Instruction,
-  type KeyPairSigner,
   type Rpc,
   type SolanaRpcApi,
 } from '@solana/kit';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { Buffer } from 'node:buffer';
 import { keypairFromFile } from './keypair.js';
+import type { ExitSigner } from './mlDsa.js';
 import {
   DEFAULT_PROGRAM_ID,
   PENDING_CANCEL_LABEL,
@@ -86,10 +85,10 @@ type EscapeContext = {
   rpc: Rpc<SolanaRpcApi>;
   exitRpc: ExitRpc;
   settings: Address;
-  escapeSigner: KeyPairSigner;
-  feePayer: KeyPairSigner;
+  escapeSigner: ExitSigner;
+  feePayer: ExitSigner;
   /** Fee payer plus escape signer, deduplicated when they are the same keypair. */
-  signers: KeyPairSigner[];
+  signers: ExitSigner[];
 };
 
 function programIdFrom(options: CliOptions): Address {
@@ -197,8 +196,8 @@ async function sendOrPrint(
     signers: context.signers,
   };
   if (dryRun) {
-    const { signed } = await signInstructions(request);
-    console.log(getBase64EncodedWireTransaction(signed));
+    const { wire } = await signInstructions(request);
+    console.log(wire);
     return;
   }
   console.log(await sendAndConfirmInstructions(request));
