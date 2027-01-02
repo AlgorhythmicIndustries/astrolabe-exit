@@ -24,6 +24,7 @@ import { stripProgramPlaceholderAccounts, warpEscapeActivationToPast } from '../
 import { configureDirectTransferEe, commitEeNonce, loadEeContext } from '../../../astrolabe-program-v2/sdk/tests/helpers/ee.js';
 import { commitAndVerifyEeLocal } from '../../../astrolabe-program-v2/sdk/tests/helpers/eeLocal.js';
 import { fundTokenAccount } from '../../../astrolabe-program-v2/sdk/tests/helpers/surfpool.js';
+import { applyStagedSettingsChanges, settingsChangesPda } from '../../../astrolabe-program-v2/sdk/tests/helpers/settingsChanges.js';
 import { getAddSignerAsAuthorityInstruction } from '../../../astrolabe-program-v2/sdk/src/generated/instructions/addSignerAsAuthority.js';
 import { patchInstructionData } from '../../../astrolabe-program-v2/sdk/src/instructionPatch.js';
 import { withProgramAddress } from '../../../astrolabe-program-v2/sdk/src/programAddress.js';
@@ -47,11 +48,13 @@ async function addEscapeSigner(settings: Address, escapeSigner: Address): Promis
   raw[34] = 4;
   const ix = withProgramAddress(getAddSignerAsAuthorityInstruction, {
     settings, authority: admin, feePayer: admin, systemProgram: '11111111111111111111111111111111' as Address,
+    settingsChanges: await settingsChangesPda(settings),
     keyType: 0, signerKey: raw.slice(1, 34), permissionsMask: 4,
   });
   const accounts = [...(ix.accounts ?? [])];
   accounts[0] = { ...accounts[0], role: 1 };
   await sendTx([stripProgramPlaceholderAccounts(patchInstructionData({ ...ix, accounts }, 10, raw))], admin);
+  await applyStagedSettingsChanges(settings, admin);
 }
 
 async function setRawTokenAccount(owner: Address, mint: Address, amount: bigint): Promise<Address> {

@@ -20,6 +20,7 @@ import {
   warpEscapeActivationToPast,
 } from '../../../astrolabe-program-v2/sdk/tests/helpers/escape.js';
 import { fundTokenAccount } from '../../../astrolabe-program-v2/sdk/tests/helpers/surfpool.js';
+import { applyStagedSettingsChanges, settingsChangesPda } from '../../../astrolabe-program-v2/sdk/tests/helpers/settingsChanges.js';
 import { getAddSignerAsAuthorityInstruction } from '../../../astrolabe-program-v2/sdk/src/generated/instructions/addSignerAsAuthority.js';
 import { patchInstructionData } from '../../../astrolabe-program-v2/sdk/src/instructionPatch.js';
 import { withProgramAddress } from '../../../astrolabe-program-v2/sdk/src/programAddress.js';
@@ -77,6 +78,7 @@ async function addEscapeSigner(settings: Address, escapeSigner: Address): Promis
     authority: admin,
     feePayer: admin,
     systemProgram: SYSTEM,
+    settingsChanges: await settingsChangesPda(settings),
     keyType: 0,
     signerKey: raw.slice(1, 34),
     permissionsMask: 4,
@@ -86,6 +88,7 @@ async function addEscapeSigner(settings: Address, escapeSigner: Address): Promis
   await sendTx([
     stripProgramPlaceholderAccounts(patchInstructionData({ ...ix, accounts }, 10, raw)),
   ], admin);
+  await applyStagedSettingsChanges(settings, admin);
 }
 
 async function tokenAmount(owner: Address, mint: Address): Promise<bigint> {
