@@ -96,6 +96,7 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$app"
           spctl --assess --type execute --verbose "$app"
           xcrun stapler validate "$dmg"
+          node scripts/release/check-fuses.mjs "$app"
           publisher=$(codesign -dv --verbose=2 "$app" 2>&1 | sed -n 's/^Authority=//p' | head -1)
           node scripts/release/signed-entry.mjs mac "$dmg" "$app/Contents/Resources/app.asar" \
             "$RUNNER_TEMP/linux/app.asar" "$publisher" "$RUNNER_TEMP/mac.json"
@@ -167,6 +168,7 @@ jobs:
           for payload in "$RUNNER_TEMP"/nsis/'$PLUGINSDIR'/app-*.7z; do
             7z x -y -o"$RUNNER_TEMP/app" "$payload" > /dev/null
           done
+          node scripts/release/check-fuses.mjs "$RUNNER_TEMP/app/Astrolabe Exit.exe"
           node scripts/release/signed-entry.mjs windows "$exe" "$RUNNER_TEMP/app/resources/app.asar" \
             "$RUNNER_TEMP/linux/app.asar" "$PUBLISHER" "$RUNNER_TEMP/windows.json"
           mkdir "$RUNNER_TEMP/windows" && mv "$exe" "$RUNNER_TEMP/windows.json" "$RUNNER_TEMP/windows/"

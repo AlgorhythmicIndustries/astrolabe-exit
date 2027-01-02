@@ -16,6 +16,7 @@ for (const file of tests) {
     format: 'esm',
     target: 'node22',
     logLevel: 'warning',
+    define: { __BUILD_EPOCH__: 'null' },
     alias: { '@solana/kit': join(root, '../cli/node_modules/@solana/kit') },
     banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
   });

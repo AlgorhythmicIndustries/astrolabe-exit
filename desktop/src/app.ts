@@ -7,6 +7,7 @@ import { address, type Address, type KeyPairSigner } from '@solana/kit';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import QRCode from 'qrcode';
+import { BUILD_EPOCH, copyAge } from './age.js';
 import { checkWords, keyFromWords, newWords, SAFE_WALLET_PATH, type ExitKey } from './keys.js';
 import { backupSheetHtml, safeWalletSheetHtml } from './sheet.js';
 import {
@@ -453,12 +454,17 @@ function registerIpc(window: BrowserWindow, options: StartOptions): void {
     return target;
   });
 
+  handle('app:age', async () => copyAge(BUILD_EPOCH));
   handle('util:copy', async (text: string) => {
     clipboard.writeText(text);
     return true;
   });
   handle('util:qr', async (text: string) =>
     QRCode.toDataURL(text, { margin: 1, width: 240, errorCorrectionLevel: 'M' }));
+  handle('util:releases', async () => {
+    await shell.openExternal('https://github.com/AlgorhythmicIndustries/astrolabe-exit/releases');
+    return true;
+  });
   handle('util:explorer', async (kind: 'tx' | 'account', value: string) => {
     if (isLocalNetwork(state.network)) return false;
     if (!/^[1-9A-HJ-NP-Za-km-z]{32,90}$/.test(value)) return false;

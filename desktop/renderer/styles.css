@@ -315,6 +315,14 @@ main[data-screen="welcome"]::before {
 .note.calm { border-color: var(--ice); background: var(--ice-wash); }
 .note p:last-child { margin-bottom: 0; }
 .note strong { display: block; margin-bottom: 4px; font-size: 1.05rem; }
+.old-copy {
+  margin: 0 0 14px;
+  padding: 8px 14px;
+  border-left: 4px solid var(--amber);
+  background: var(--amber-wash);
+  font-size: 0.94rem;
+}
+.old-copy .link { font-size: inherit; }
 
 .pill {
   display: inline-block;

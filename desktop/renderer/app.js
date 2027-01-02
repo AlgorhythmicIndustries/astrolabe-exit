@@ -62,6 +62,7 @@ const state = {
   accounts: [],
   keyAddress: null,
   lookup: null,
+  age: null,           // { old, builtAt } of this copy
 };
 
 // ---------------------------------------------------------------- helpers
@@ -296,6 +297,13 @@ function errorBox() {
   return `<div class="error" role="alert"><strong>${esc(message)}</strong>${fix}${detail ? `<details><summary>Technical details</summary><pre>${esc(detail)}</pre></details>` : ''}</div>`;
 }
 
+/** An old copy still works, so this never stands in the way of an exit. */
+function oldCopy() {
+  if (!state.age?.old) return '';
+  const built = new Date(state.age.builtAt).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  return `<p class="old-copy" role="note">This copy is from ${esc(built)}. You can use it now. When you have time, get a newer one and check it in Astrolabe Settings. <button class="link" data-action="releases">See newer copies</button></p>`;
+}
+
 function busy() {
   return `${pageHeader()}<div class="spinner" role="status" aria-label="Working"></div><h1>${esc(state.busyText)}</h1><p class="lead">This can take up to a minute. Keep this window open.</p>`;
 }
@@ -309,6 +317,7 @@ const screens = {
         <p class="lead">Send money to your safe wallet even if the Astrolabe app and website are down.</p>
       </div>
       ${errorBox()}
+      ${oldCopy()}
       <div class="actions">
         <button class="exit" data-action="pick-key" autofocus>${ICON.file}<span>Open my exit key<small>Choose your file or drop it here.</small></span>${ICON.arrow}</button>
         <button class="second" data-action="go" data-to="words">${ICON.words}<span>Use my 12 backup words</span>${ICON.next}</button>
@@ -1070,6 +1079,9 @@ const handlers = {
   async explorer(el) {
     await api.explorer(el.dataset.kind, el.dataset.value);
   },
+  async releases() {
+    await api.releases();
+  },
   network() {
     previousScreen = state.screen;
     go('network');
@@ -1151,5 +1163,7 @@ window.addEventListener('drop', async (event) => {
 (async () => {
   const net = await api.network();
   state.network = net.ok ? net.value : null;
+  const age = await api.age();
+  state.age = age.ok ? age.value : null;
   render();
 })();

@@ -4,6 +4,10 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+// The release build sets the clock to the commit's time. The app warns when its
+// copy is old; a development build has no date and never warns.
+const epoch = process.env.SOURCE_DATE_EPOCH;
+if (epoch && !/^\d+$/.test(epoch)) throw new Error(`SOURCE_DATE_EPOCH is not a number: ${epoch}`);
 const shared = {
   bundle: true,
   platform: 'node',
@@ -12,6 +16,7 @@ const shared = {
   external: ['electron'],
   sourcemap: 'linked',
   logLevel: 'warning',
+  define: { __BUILD_EPOCH__: epoch || 'null' },
   // One copy of @solana/kit: the CLI's, the build its tests run against.
   alias: { '@solana/kit': join(root, '../cli/node_modules/@solana/kit') },
 };
