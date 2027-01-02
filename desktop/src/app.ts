@@ -15,15 +15,19 @@ import {
   LOCAL,
   MAINNET,
   UserError,
+  cancelAndUnfreeze,
   cancelEmergencyExit,
   cancelEscapeDestination,
   cancelPending,
+  cancelSettingsChanges,
+  checkSubAccount,
   configureDestination,
   connect,
   fetchSettings,
   findAccounts,
   isLocalNetwork,
   loadKeyFile,
+  networkMlDsaStatus,
   moveEverything,
   moveOne,
   openSession,
@@ -31,6 +35,7 @@ import {
   setLock,
   type CompromiseResponseReport,
   type Network,
+  type SeenChange,
   type Session,
 } from './core.js';
 
@@ -282,7 +287,7 @@ function registerIpc(window: BrowserWindow, options: StartOptions): void {
 
   const useKeyPath = async (path: string | null) => {
     if (!path) return { status: 'cancelled' as const };
-    const loaded = await loadKeyFile(path);
+    const loaded = await loadKeyFile(path, state.network);
     state.escapeSigner = loaded.signer;
     state.wordKeys = [];
     state.settingsHint = loaded.hints.settings ?? null;
@@ -295,7 +300,8 @@ function registerIpc(window: BrowserWindow, options: StartOptions): void {
     const checked = checkedWords(input);
     state.settingsHint = null;
     // The words do not say which kind of key was registered, so look for each.
-    state.wordKeys = (await exitKeysFromWords(checked.phrase)).map((key) => key.signer);
+    const mlDsa = ['active', 'unknown'].includes(await networkMlDsaStatus(state.network));
+    state.wordKeys = (await exitKeysFromWords(checked.phrase, { mlDsa })).map((key) => key.signer);
     let result: Awaited<ReturnType<typeof locateAccount>> | undefined;
     for (const signer of state.wordKeys) {
       state.escapeSigner = signer;
@@ -308,7 +314,9 @@ function registerIpc(window: BrowserWindow, options: StartOptions): void {
   // ---- Setup: create the exit key on this computer. Astrolabe never sees it.
   handle('setup:create', async () => {
     const words = newWords();
-    const [key] = await exitKeysFromWords(words.join(' '));
+    // Only on a clear yes: a key the network refuses could not move any money.
+    const mlDsa = await networkMlDsaStatus(state.network) === 'active';
+    const [key] = await exitKeysFromWords(words.join(' '), { mlDsa });
     state.setup = { ...key, words, savedPath: null };
     return { words, address: key.signer.address };
   });
@@ -404,13 +412,20 @@ function registerIpc(window: BrowserWindow, options: StartOptions): void {
 
   handle('account:refresh', async () => overview(requireSession()));
 
-  handle('exit:run', async (decision?: { action: 'cancel' | 'keep'; pendingDestination: string }) =>
+  handle('account:subAccount', async (index: number) => checkSubAccount(requireSession(), index));
+
+  handle('exit:run', async (
+    decision?: { action: 'cancel' | 'keep'; pendingDestination: string },
+    also: { stopEmergencyExit?: boolean; cancelChanges?: SeenChange[] } = {},
+  ) =>
     exclusive(async () => {
       const session = requireSession();
       const report = await moveEverything(session, {
         decision: decision
           ? { action: decision.action, pendingDestination: address(decision.pendingDestination) }
           : undefined,
+        stopEmergencyExit: also.stopEmergencyExit,
+        cancelChanges: also.cancelChanges,
         resume: state.lastReport ?? undefined,
         onReport: (checkpoint) => {
           writeReport(checkpoint);
@@ -424,6 +439,12 @@ function registerIpc(window: BrowserWindow, options: StartOptions): void {
 
   handle('lock:set', async (locked: boolean, prepareOnly: boolean = false) =>
     exclusive(() => setLock(requireSession(), locked, prepareOnly)));
+
+  handle('changes:cancel', async (changes: SeenChange[], prepareOnly: boolean = false) =>
+    exclusive(() => cancelSettingsChanges(requireSession(), changes, prepareOnly)));
+
+  handle('lock:cancelAndUnfreeze', async (params: Parameters<typeof cancelAndUnfreeze>[1], prepareOnly: boolean = false) =>
+    exclusive(() => cancelAndUnfreeze(requireSession(), params, prepareOnly)));
 
   handle('pending:cancel', async (kind: 'send' | 'offramp', pending: string, prepareOnly: boolean = false) =>
     exclusive(() => cancelPending(requireSession(), kind, address(pending), prepareOnly)));
@@ -447,14 +468,14 @@ function registerIpc(window: BrowserWindow, options: StartOptions): void {
       }
       const path = await pick('admin-key');
       if (!path) return { cancelled: true };
-      const admin = (await loadKeyFile(path)).signer;
+      const admin = (await loadKeyFile(path, state.network)).signer;
       return configureDestination(requireSession(), admin, parsed, prepareOnly);
     }));
 
   handle('feePayer:pick', async () => {
     const path = await pick('fee-payer-key');
     if (!path) return null;
-    state.feePayer = (await loadKeyFile(path)).signer;
+    state.feePayer = (await loadKeyFile(path, state.network)).signer;
     if (state.session) state.session.feePayer = state.feePayer;
     return state.feePayer.address;
   });

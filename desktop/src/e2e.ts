@@ -4,7 +4,8 @@
  * screenshot of every screen. File dialogs return the fixture's key paths.
  *
  * Env: E2E_DIR (fixture dir), E2E_PHASE = 'setup' (create a key with the
- * app) or 'exit' (open it by its words and run every exit action).
+ * app), 'exit' (open it by its words and run every exit action) or
+ * 'questions' (what "Move everything" asks about an exit and changes).
  */
 import { app, type BrowserWindow } from 'electron';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -40,7 +41,7 @@ async function screenshot(name: string): Promise<void> {
   log.push(`screenshot ${file}`);
 }
 
-async function waitFor(selector: string, timeoutMs = 120_000): Promise<void> {
+async function waitFor(selector: string, timeoutMs = 60_000): Promise<void> {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     if (await js<boolean>(`!!document.querySelector(${JSON.stringify(selector)})`)) return;
@@ -50,7 +51,7 @@ async function waitFor(selector: string, timeoutMs = 120_000): Promise<void> {
   throw new Error(`Timed out waiting for ${selector}. Page:\n${text}`);
 }
 
-async function waitText(text: string, timeoutMs = 180_000): Promise<void> {
+async function waitText(text: string, timeoutMs = 60_000): Promise<void> {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     if (await js<boolean>(`document.body.innerText.includes(${JSON.stringify(text)})`)) return;
@@ -154,6 +155,42 @@ async function typeWords(values: string[]): Promise<void> {
   await js(`(() => { const v = ${JSON.stringify(values)}; v.forEach((w, i) => { document.getElementById('w' + (i + 1)).value = w; }); })()`);
 }
 
+async function openSections(): Promise<void> {
+  await js(`document.querySelectorAll('details').forEach((el) => { el.open = true; })`);
+}
+
+/** Phase 3: an exit and a settings change are waiting when everything moves. */
+async function runQuestions(): Promise<void> {
+  await useLocalNetwork();
+  await click('[data-action="pick-key"]');
+  await click('[data-action="confirm-all"]');
+  await waitText('Did you ask for this');
+  await screenshot('ask-exit');
+  await click('[data-question="stopExit"][data-answer="yes"]');
+  await waitText('Did you ask for this change?');
+  await screenshot('ask-changes');
+  await click('[data-question="cancelChanges"][data-answer="yes"]');
+  await waitText('The Emergency Exit is stopped.');
+  await waitText('The waiting changes to your account are cancelled.');
+  await screenshot('confirm-with-answers');
+  await click('[data-action="run"]');
+  await waitText('Your money is in your safe wallet', 240_000);
+  await click('[data-to="home"]');
+  await click('[data-to="more"]');
+  await openSections(); // text in a closed section does not count as shown
+  await waitText('No one has asked to add or remove a key');
+  await click('[data-action="cancel-codes"]');
+  await waitText('codes sent before now no longer work');
+  await js(`document.getElementById('sub-account').value = '300'`);
+  await click('[data-action="check-sub-account"]');
+  await waitText('from 0 to 255');
+  await js(`document.getElementById('sub-account').value = '7'`);
+  await click('[data-action="check-sub-account"]');
+  await waitText('Sub-account 7 is empty');
+  await openSections();
+  await screenshot('more-codes');
+}
+
 async function run(): Promise<void> {
   window = await startApp({
     pickFile: async (purpose) => picks[purpose],
@@ -170,6 +207,11 @@ async function run(): Promise<void> {
   log.push(`page: exit=${await js('typeof window.exit')} root=${await js('document.getElementById("app").innerHTML.length')} net=${await js('window.exit && window.exit.network().then(r => JSON.stringify(r))')}`);
   if (phase === 'setup') {
     await runSetup();
+    writeFileSync(join(dir, 'e2e-result.json'), JSON.stringify({ ok: true, log }, null, 2));
+    return;
+  }
+  if (phase === 'questions') {
+    await runQuestions();
     writeFileSync(join(dir, 'e2e-result.json'), JSON.stringify({ ok: true, log }, null, 2));
     return;
   }
@@ -213,8 +255,21 @@ async function run(): Promise<void> {
   await waitText('The Emergency Exit is stopped');
   if (await js<boolean>('!!document.querySelector(\'[data-action="cancel-ee"]\')')) throw new Error('Stop button still shown after the cancel');
 
+  // Three settings changes wait, one of them removing this key.
+  await waitText('3 changes to who controls your account are waiting');
+  await waitText('Remove this exit key');
+  await screenshot('changes-warning');
+  await click('[data-action="go"][data-to="changes"]');
+  await screenshot('changes');
+  await click('[data-action="cancel-change"][data-change="4"]');
+  await waitText('The change is cancelled');
+  if (await js<number>(`document.querySelectorAll('[data-action="cancel-change"]').length`) !== 2) throw new Error('expected two changes left');
+  await click('[data-to="home"]');
+
   // First exit with a never-swept destination: the app asks whether it is yours.
   await click('[data-action="confirm-all"]');
+  await waitText('Did you ask for these changes?');
+  await click('[data-question="cancelChanges"][data-answer="no"]');
   await waitText('Is this your wallet?');
   await screenshot('confirm-first-wallet');
   await click('[data-to="home"]');
@@ -223,6 +278,15 @@ async function run(): Promise<void> {
   await click('[data-action="lock"][data-lock="true"]');
   await waitText('Your account is frozen. Nobody can use it');
   await screenshot('frozen');
+  await click('[data-action="lock"][data-lock="false"]');
+  await waitText('Before you unfreeze');
+  await screenshot('unfreeze');
+  await click('[data-action="cancel-and-unfreeze"]');
+  await waitText('The waiting changes are cancelled and your account is unfrozen.');
+  if (await js<boolean>('!!document.querySelector(\'[data-to="changes"]\')')) throw new Error('Cancelled changes are still shown');
+  // With nothing waiting, unfreezing asks nothing.
+  await click('[data-action="lock"][data-lock="true"]');
+  await waitText('Your account is frozen. Nobody can use it');
   await click('[data-action="lock"][data-lock="false"]');
   await waitText('Your account is unfrozen.');
 
@@ -253,6 +317,26 @@ async function run(): Promise<void> {
   await click('[data-action="cancel-destination"]');
   await waitText('That wallet is blocked');
   await screenshot('destination-blocked');
+
+  // Staged again and now past its delay: unfreezing would let it through, so it is blocked first.
+  // Blocking it above froze the account, and a frozen account cannot stage one.
+  await click('[data-to="home"]');
+  await click('[data-action="lock"][data-lock="false"]');
+  await waitText('Your account is unfrozen.');
+  await click('[data-to="more"]');
+  await waitFor('#new-destination');
+  await js(`document.getElementById('new-destination').value = ${JSON.stringify(fixture.newDestination)}`);
+  await click('[data-action="configure"]');
+  await waitText('Your new safe wallet is set up');
+  await click('[data-to="home"]');
+  await click('[data-action="lock"][data-lock="true"]');
+  await waitText('Your account is frozen. Nobody can use it');
+  await click('[data-action="lock"][data-lock="false"]');
+  await waitText('Change your safe wallet to');
+  await screenshot('unfreeze-wallet');
+  await click('[data-action="cancel-and-unfreeze"]');
+  await waitText('The waiting changes are cancelled and your account is unfrozen.');
+  await click('[data-to="more"]');
 
   // The main path: move everything.
   await click('[data-to="home"]');

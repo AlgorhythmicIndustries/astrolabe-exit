@@ -6,6 +6,7 @@
  *   safe wallet     the escape destination
  *   freeze          the compromise lock
  *   waiting transfer  a pending send or cash-out
+ *   waiting change    a settings change inside its 72 hours
  */
 
 const api = window.exit;
@@ -54,6 +55,7 @@ const state = {
   error: null,
   busyText: null,
   report: null,
+  answers: {},         // { stopExit, cancelChanges } asked before moving everything
   decision: null,      // { action, pendingDestination } chosen on the confirm screen
   prepareOnly: false,
   prepared: null,
@@ -173,6 +175,70 @@ function destinationStatus(view) {
   if (d.pending && d.pendingMatured) return { kind: 'changed', wallet: d.active, previous: d.stored, at: d.pendingActivatesAt };
   if (d.pending) return { kind: 'change-waiting', wallet: d.active, pending: d.pending, at: d.pendingActivatesAt };
   return { kind: 'set', wallet: d.active };
+}
+
+/** What a waiting change does, in words. */
+function describeChange(item) {
+  const who = item.address ? ` <span class="mono">${esc(short(item.address))}</span>` : '';
+  if (item.kind === 'signer-policy') {
+    return item.policy === 0
+      ? { title: 'Turn off “Hardware keys only”', detail: 'Passkeys that copy themselves to other devices could be used again.' }
+      : { title: 'Turn on “Hardware keys only”', detail: 'Passkeys that copy themselves to other devices stop working.' };
+  }
+  if (item.kind === 'exit-settings') {
+    return { title: 'Replace the Emergency Exit settings', detail: `An Emergency Exit would send your money to${who}.` };
+  }
+  const adding = item.kind === 'add-signer';
+  if (item.exitKey) {
+    if (item.thisKey && !adding) return { title: 'Remove this exit key', detail: 'Once it takes effect, this key can no longer protect or move your money.' };
+    return adding
+      ? { title: `Add another exit key${who}`, detail: 'It could freeze your account and move your money to your safe wallet.' }
+      : { title: `Remove another exit key${who}`, detail: 'It keeps working until then.' };
+  }
+  const name = item.keyType === 'passkey' ? 'a passkey' : `a wallet key${who}`;
+  if (!adding) return { title: `Remove ${name}`, detail: 'It keeps working until then.' };
+  return {
+    title: `Add ${name}`,
+    detail: item.fullAccess ? 'It could spend your money, and add or remove keys.' : 'It could spend your money.',
+  };
+}
+
+function changeTiming(item, view) {
+  if (item.overtaken) return 'An Emergency Exit has overtaken it, so it does not take effect.';
+  if (view.compromiseLocked) return item.ready ? 'Takes effect as soon as you unfreeze your account.' : `On hold while your account is frozen. Otherwise it takes effect ${esc(when(item.takesEffectAt))}.`;
+  return item.ready ? 'Can take effect any moment.' : `Takes effect ${esc(when(item.takesEffectAt))} (${esc(fromNow(item.takesEffectAt))}).`;
+}
+
+function changeRows(view, items, { buttons = true } = {}) {
+  return items.map((item) => {
+    const { title, detail } = describeChange(item);
+    return `<div class="item"><span><strong>${title}</strong><br>${detail}<br><span class="quiet">${changeTiming(item, view)}</span></span>
+      ${buttons ? `<button class="plain small" data-action="cancel-change" data-change="${item.change}" data-ready="${esc(item.readyAt)}">Cancel it</button>` : ''}</div>`;
+  }).join('');
+}
+
+/** The changes that can still take effect. */
+function liveChanges(view) {
+  return view.settingsChanges.items.filter((item) => !item.overtaken);
+}
+
+const seen = (items) => items.map(({ change, readyAt }) => ({ change, readyAt }));
+
+/**
+ * A replacement safe wallet that unfreezing would let through. An account's
+ * first wallet is left out: it stays pending until money first moves.
+ */
+function replacementWallet(view) {
+  const dest = destinationStatus(view);
+  return ['changed', 'change-waiting'].includes(dest.kind) ? view.destination.pending : null;
+}
+
+/** The next question to answer before everything moves, or the last check. */
+function nextQuestion() {
+  const ee = state.view.emergencyExit;
+  if (state.answers.stopExit === undefined && ee && ee.cancellable) return go('ask-exit');
+  if (state.answers.cancelChanges === undefined && liveChanges(state.view).length) return go('ask-changes');
+  return go('confirm');
 }
 
 function needsFees(view) {
@@ -535,6 +601,15 @@ const screens = {
       eeSection = `<div class="note"><strong>${eeMark}Someone asked for an Emergency Exit</strong><p>A request was opened ${ee.requestedAt ? `on ${esc(when(ee.requestedAt))}` : 'recently'}. Nothing has moved. If you did not ask for it, withdraw it.</p></div>
         <button class="second danger" data-action="cancel-ee"><span>Withdraw the Emergency Exit request</span></button>`;
     }
+    const changes = liveChanges(view);
+    const losesKey = changes.some((item) => item.thisKey && item.kind === 'remove-signer');
+    let changesSection = '';
+    if (changes.length) {
+      changesSection = `<div class="note${losesKey ? ' bad' : ''}"><strong>${changes.length === 1 ? 'A change' : `${changes.length} changes`} to who controls your account ${changes.length === 1 ? 'is' : 'are'} waiting</strong><p>${changes.map((item) => describeChange(item).title).join('<br>')}</p><p>If you did not ask for ${changes.length === 1 ? 'it' : 'them'}, cancel ${changes.length === 1 ? 'it' : 'them'} now.</p></div>
+        <button class="second${losesKey ? ' danger' : ''}" data-action="go" data-to="changes"><span>Review ${changes.length === 1 ? 'this change' : 'these changes'}</span></button>`;
+    } else if (view.settingsChanges.unknown) {
+      changesSection = '<div class="note"><strong>We could not check for waiting changes to your account</strong><p>Someone may have asked to add or remove a key. Choose “Check again” in a minute.</p></div>';
+    }
     const canMove = !(ee && ee.blocksSweeps) && ['set', 'first', 'changed', 'change-waiting'].includes(dest.kind) && (movable.length > 0 || queue.length > 0);
     const lockButton = view.compromiseLocked
       ? `<button class="second" data-action="lock" data-lock="false">${ICON.unfreeze}<span>Unfreeze my account<small>Allow your account to be used again in Astrolabe.</small></span></button>`
@@ -546,6 +621,7 @@ const screens = {
       ${state.unfinished ? `<div class="note"><strong>Your last exit did not finish</strong><p>Choose “Move everything to my safe wallet” to continue. Nothing is sent twice.</p></div>` : ''}
       ${errorBox()}
       ${eeSection}
+      ${changesSection}
       ${walletSection}
       <h2>In your Astrolabe account</h2>
       ${balanceRows}
@@ -587,6 +663,8 @@ const screens = {
     const target = dest.wallet;
     const steps = [];
     if (!view.compromiseLocked) steps.push('Your account is frozen, so nobody else can use it.');
+    if (state.answers.stopExit) steps.push('The Emergency Exit is stopped.');
+    if (state.answers.cancelChanges) steps.push('The waiting changes to your account are cancelled.');
     if (queue.length) steps.push(`${queue.length === 1 ? 'The waiting transfer is' : `All ${queue.length} waiting transfers are`} stopped.`);
     if (items.length) steps.push(`${items.map((item) => `${item.amount} ${item.label}`).join(', ')} ${items.length === 1 ? 'moves' : 'move'} to this wallet.`);
 
@@ -617,11 +695,83 @@ const screens = {
       <p class="row"><button class="link" data-action="go" data-to="home">Go back</button></p>`;
   },
 
+  changes() {
+    const view = state.view;
+    const items = view.settingsChanges.items;
+    return `${pageHeader('<button class="link" data-action="go" data-to="home">Back</button>')}
+      <h1>Waiting changes to your account</h1>
+      <p class="lead">For your protection, a change to who controls your account waits 72 hours. Until then, your exit key can cancel it.</p>
+      ${state.flash ? `<div class="note calm" role="status"><strong>${esc(state.flash)}</strong></div>` : ''}
+      ${errorBox()}
+      ${view.settingsChanges.unknown ? '<div class="note"><strong>We could not check for waiting changes</strong><p>Go back and choose “Check again” in a minute.</p></div>'
+        : items.length ? changeRows(view, items) : '<p>No changes are waiting.</p>'}
+      ${items.length > 1 ? `<div class="actions"><button class="second danger" data-action="cancel-all-changes"><span>Cancel all ${items.length} changes</span></button></div>` : ''}
+      ${items.length ? '<p class="explain">If you did not ask for these, someone may be able to use your account. Freeze it too, or move your money to your safe wallet.</p>' : ''}`;
+  },
+
+  unfreeze() {
+    const view = state.view;
+    const items = liveChanges(view);
+    const wallet = replacementWallet(view);
+    const count = items.length + (wallet ? 1 : 0);
+    const unknown = view.settingsChanges.unknown;
+    const one = count === 1;
+    return `${pageHeader()}
+      <h1>Before you unfreeze</h1>
+      ${state.flash ? `<div class="note calm" role="status"><strong>${esc(state.flash)}</strong></div>` : ''}
+      ${errorBox()}
+      ${unknown ? '<div class="note bad"><strong>We could not check for waiting changes</strong><p>Someone may have asked to add or remove a key. Unfreezing would let that through. Try again in a minute.</p></div><div class="row"><button class="plain" data-action="unfreeze">Check again</button></div>' : ''}
+      ${count ? `<p class="lead">${one ? 'This change is' : 'These changes are'} on hold because your account is frozen. Unfreezing lets ${one ? 'it' : 'them'} take effect. Did you ask for ${one ? 'it' : 'them'}?</p>
+        ${changeRows(view, items)}
+        ${wallet ? `<div class="item"><span><strong>Change your safe wallet to <span class="mono">${esc(short(wallet))}</span></strong><br>Money you move would go there.<br><span class="quiet">${view.destination.pendingMatured ? 'Takes effect as soon as you unfreeze your account.' : `Takes effect ${esc(when(view.destination.pendingActivatesAt))}.`}</span></span>
+          <button class="plain small" data-action="cancel-destination" data-address="${esc(wallet)}">Block it</button></div>` : ''}`
+        : unknown ? '' : '<p class="lead">No changes are waiting. You can unfreeze your account.</p>'}
+      <div class="actions">
+        ${count && !unknown ? `<button class="second danger" data-action="cancel-and-unfreeze"><span>No, cancel ${one ? 'it' : `all ${count}`} and unfreeze</span></button>` : ''}
+        <button class="second" data-action="unfreeze-now">${ICON.unfreeze}<span>${count ? `Yes, I asked for ${one ? 'it' : 'all of them'}. Unfreeze` : unknown ? 'Unfreeze without checking' : 'Unfreeze my account'}</span></button>
+        <p class="row"><button class="link" data-action="go" data-to="home">Keep my account frozen</button></p>
+      </div>`;
+  },
+
+  'ask-exit'() {
+    const ee = state.view.emergencyExit;
+    const pending = ee.status === 'pending';
+    return `${pageHeader()}
+      <h1>${eeMark}Did you ask for this Emergency Exit?</h1>
+      <p class="lead">${pending
+        ? `It was started ${ee.startedAt ? `on ${esc(when(ee.startedAt))}` : 'recently'}. On ${esc(when(ee.cancelDeadline))} it sends what is left in your account to the recovery address set up in Astrolabe.`
+        : `A request was opened ${ee.requestedAt ? `on ${esc(when(ee.requestedAt))}` : 'recently'}. It has not started yet.`}</p>
+      <div class="actions">
+        <button class="second danger" data-action="answer" data-question="stopExit" data-answer="yes"><span>No, stop it</span></button>
+        <button class="second" data-action="answer" data-question="stopExit" data-answer="no"><span>Yes, leave it running<small>Your money still goes to your safe wallet first.</small></span></button>
+        <p class="row"><button class="link" data-action="go" data-to="home">Go back</button></p>
+      </div>
+      ${state.view.stranded.length ? '<p class="explain">This app cannot move your investments. An Emergency Exit can, so keep it if you started it for them.</p>' : ''}`;
+  },
+
+  'ask-changes'() {
+    const view = state.view;
+    const items = liveChanges(view);
+    const one = items.length === 1;
+    return `${pageHeader()}
+      <h1>Did you ask for ${one ? 'this change' : 'these changes'}?</h1>
+      <p class="lead">${one ? 'This change' : 'These changes'} to who controls your account ${one ? 'is' : 'are'} waiting.</p>
+      ${changeRows(view, items, { buttons: false })}
+      <div class="actions">
+        <button class="second danger" data-action="answer" data-question="cancelChanges" data-answer="yes"><span>No, cancel ${one ? 'it' : 'them'}</span></button>
+        <button class="second" data-action="answer" data-question="cancelChanges" data-answer="no"><span>Yes, keep ${one ? 'it' : 'them'}<small>${one ? 'It stays' : 'They stay'} on hold while your account is frozen.</small></span></button>
+        ${one ? '' : '<p class="row"><button class="link" data-action="go" data-to="changes">Only some are mine. Choose one by one</button></p>'}
+        <p class="row"><button class="link" data-action="go" data-to="home">Go back</button></p>
+      </div>`;
+  },
+
   running() {
     const report = state.report;
     const plan = state.plan ?? {};
     const phases = [
       { name: 'Freeze your account', phases: ['lock'] },
+      { name: 'Stop the Emergency Exit', phases: ['cancel-emergency-exit'], show: Boolean(plan.stopExit) },
+      { name: 'Cancel the waiting changes', phases: ['cancel-settings-changes'], show: Boolean(plan.cancelChanges) },
       { name: 'Settle your safe wallet', phases: ['cancel-escape-destination'], show: plan.decision },
       { name: 'Stop waiting transfers', phases: ['cancel-send', 'cancel-offramp'], show: plan.queue },
       { name: 'Move your tokens', phases: ['sweep-config', 'sweep-token'] },
@@ -673,8 +823,9 @@ const screens = {
         </div>`;
     }
     const noWallet = !dest.wallet;
+    const allMoved = !noWallet && left.length === 0;
     return `${pageHeader()}
-      <h1>${noWallet ? 'Your account is frozen. Your money has not moved' : 'Some of your money did not move'}</h1>
+      <h1>${noWallet ? 'Your account is frozen. Your money has not moved' : allMoved ? 'Your money moved, but one step did not finish' : 'Some of your money did not move'}</h1>
       <p class="lead">${noWallet
         ? 'There is no safe wallet to send it to now. Your money is safe in Astrolabe while the account is frozen. A new safe wallet needs your admin key: see More options, or contact Astrolabe support.'
         : 'What did move is safe in your wallet. You can try again: finished steps are not repeated.'}</p>
@@ -729,6 +880,11 @@ const screens = {
           <button class="plain small" data-action="cancel-pending" data-kind="${item.kind}" data-address="${esc(item.address)}">Stop it</button></div>`).join('') || '<p>No transfers are waiting.</p>'}
       </div></details>
 
+      <details class="section"${view.settingsChanges.items.length ? ' open' : ''}><summary>Waiting changes to your account (${view.settingsChanges.unknown ? 'not checked' : view.settingsChanges.items.length})</summary><div>
+        ${view.settingsChanges.unknown ? '<p>We could not check. Go back and choose “Check again” in a minute.</p>'
+          : changeRows(view, view.settingsChanges.items) || '<p>No one has asked to add or remove a key, or to change your Emergency Exit.</p>'}
+      </div></details>
+
       <details class="section"${d.pending ? ' open' : ''}><summary>Safe wallet</summary><div>
         ${d.active ? `<p>Your money goes to:</p>${addressBlock(d.active, { small: true })}` : '<p>No safe wallet is active.</p>'}
         ${d.pending ? `<div class="note"><strong>${d.pendingMatured ? 'Recently changed to' : 'Waiting change'}: <span class="mono">${esc(short(d.pending))}</span></strong><p>${d.pendingMatured ? 'Took effect' : 'Takes effect'} ${esc(when(d.pendingActivatesAt))}. If you did not make this change, block it.${d.pendingMatured && !view.compromiseLocked ? ' Because it already took effect, blocking it also freezes your account.' : ''}</p>
@@ -744,6 +900,8 @@ const screens = {
           : view.emergencyExit.cancellable
             ? `<p>${view.emergencyExit.status === 'pending' ? `An Emergency Exit is waiting. It can be stopped until ${esc(when(view.emergencyExit.cancelDeadline))}.` : 'An Emergency Exit request is open.'}</p><div class="row"><button class="plain" data-action="cancel-ee">${view.emergencyExit.status === 'pending' ? 'Stop the Emergency Exit' : 'Withdraw the request'}</button></div>`
             : `<p>No Emergency Exit is waiting${view.emergencyExit.blocksSweeps ? '. One is running and can no longer be stopped' : ''}.</p>`}
+        ${view.emergencyExit?.emailCodes ? `<p>An Emergency Exit can be started with a code sent to your email. If you got a code you did not ask for, cancel it here. This app cannot see whether a code is open.${liveChanges(view).some((item) => item.kind === 'exit-settings') ? ' This also drops the new Emergency Exit settings that are waiting.' : ''}</p>
+          <div class="row"><button class="plain" data-action="cancel-codes">Cancel unused codes</button></div>` : ''}
       </div></details>
 
       <details class="section"><summary>Freeze</summary><div>
@@ -762,7 +920,7 @@ const screens = {
 
       <details class="section"><summary>Prepare without sending</summary><div>
         <label class="check"><input type="checkbox" data-action="toggle-prepare" ${state.prepareOnly ? 'checked' : ''}> Prepare signed transactions on this page instead of sending them</label>
-        <p class="quiet">For when someone else will submit them for you. Applies to Move one balance, Stop it, Block this wallet, Stop the Emergency Exit, Freeze and Set up.</p>
+        <p class="quiet">For when someone else will submit them for you. Applies to Move one balance, Stop it, Cancel it, Block this wallet, Stop the Emergency Exit, Cancel unused codes, Freeze, Unfreeze and Set up.</p>
       </div></details>
 
       <details class="section"><summary>Records</summary><div>
@@ -773,6 +931,9 @@ const screens = {
       <details class="section"><summary>Network and account details</summary><div>
         <p>${view.isLocal ? 'Local test network' : 'Solana'}: <span class="mono">${esc(view.network.rpcUrl)}</span></p>
         <p class="quiet">Account <span class="mono">${esc(view.settings)}</span><br>Exit key <span class="mono">${esc(view.escapeSigner)}</span><br>Sub-accounts checked: ${view.accounts.map((a) => a.index).join(', ')}</p>
+        <label for="sub-account">Check another sub-account</label>
+        <input type="text" id="sub-account" inputmode="numeric" placeholder="Number from 0 to 255" autocomplete="off">
+        <div class="row"><button class="plain" data-action="check-sub-account">Check it</button></div>
         <div class="row"><button class="plain" data-action="network">Change network</button></div>
       </div></details>`;
   },
@@ -820,13 +981,17 @@ async function startExit(decision) {
   state.plan = {
     decision: Boolean(decision),
     queue: waiting(state.view).length > 0 || state.view.pending.unknown,
+    ...state.answers,
   };
   go('running');
   api.onProgress((report) => {
     state.report = report;
     if (state.screen === 'running') render();
   });
-  const result = await api.moveEverything(decision ?? undefined);
+  const result = await api.moveEverything(decision ?? undefined, {
+    stopEmergencyExit: Boolean(state.answers.stopExit),
+    cancelChanges: state.answers.cancelChanges ? seen(liveChanges(state.view)) : [],
+  });
   if (!result.ok) {
     state.error = result.error;
     await refresh();
@@ -840,6 +1005,9 @@ async function startExit(decision) {
   state.unfinished = result.value.report.outcome === 'complete' ? null : result.value.report.outcome;
   go('done');
 }
+
+/** One transaction's fee. Preparing one needs no SOL yet. */
+const cannotPay = () => !state.prepareOnly && BigInt(state.view.feePayerLamports) < 10_000n;
 
 const handlers = {
   async 'open-words'() {
@@ -973,7 +1141,40 @@ const handlers = {
     const view = await refresh();
     if (!view) return;
     if (needsFees(view)) return handlers['show-fees']();
-    go('confirm');
+    state.answers = {};
+    nextQuestion();
+  },
+  answer(el) {
+    state.answers[el.dataset.question] = el.dataset.answer === 'yes';
+    nextQuestion();
+  },
+  async 'cancel-change'(el) {
+    if (cannotPay()) return handlers['show-fees']();
+    await single(api.cancelChanges([{ change: Number(el.dataset.change), readyAt: el.dataset.ready }], state.prepareOnly),
+      'Cancelling the change…', 'The change is cancelled. Nothing about your account changed.');
+  },
+  async 'cancel-all-changes'() {
+    if (cannotPay()) return handlers['show-fees']();
+    await single(api.cancelChanges(seen(state.view.settingsChanges.items), state.prepareOnly),
+      'Cancelling the changes…', 'All waiting changes are cancelled. Nothing about your account changed.');
+  },
+  async unfreeze() {
+    if (cannotPay()) return handlers['show-fees']();
+    state.flash = null;
+    const view = await refresh();
+    if (!view) return;
+    if (!view.settingsChanges.unknown && !liveChanges(view).length && !replacementWallet(view)) return handlers['unfreeze-now']();
+    go('unfreeze');
+  },
+  async 'unfreeze-now'() {
+    state.screen = 'home';
+    await single(api.setLock(false, state.prepareOnly), 'Unfreezing your account…', 'Your account is unfrozen.');
+  },
+  async 'cancel-and-unfreeze'() {
+    const params = { changes: seen(liveChanges(state.view)), pendingDestination: replacementWallet(state.view) };
+    state.screen = 'home';
+    await single(api.cancelAndUnfreeze(params, state.prepareOnly), 'Cancelling and unfreezing…',
+      'The waiting changes are cancelled and your account is unfrozen.');
   },
   async run(el) {
     const decision = el.dataset.decision
@@ -982,10 +1183,10 @@ const handlers = {
     await startExit(decision);
   },
   async lock(el) {
-    const locked = el.dataset.lock === 'true';
-    if (!state.prepareOnly && BigInt(state.view.feePayerLamports) < 10_000n) return handlers['show-fees']();
-    await single(api.setLock(locked, state.prepareOnly), locked ? 'Freezing your account…' : 'Unfreezing your account…',
-      locked ? 'Your account is frozen. Nobody can use it until you unfreeze it.' : 'Your account is unfrozen.');
+    if (el.dataset.lock !== 'true') return handlers.unfreeze();
+    if (cannotPay()) return handlers['show-fees']();
+    await single(api.setLock(true, state.prepareOnly), 'Freezing your account…',
+      'Your account is frozen. Nobody can use it until you unfreeze it.');
   },
   async 'show-fees'() {
     state.qr = (await api.qr(state.view.feePayer)).value ?? null;
@@ -1050,8 +1251,21 @@ const handlers = {
     await single(api.cancelPending(el.dataset.kind, el.dataset.address, state.prepareOnly), 'Stopping the transfer…', 'The transfer was stopped. The money stays in your account.');
   },
   async 'cancel-ee'() {
-    if (!state.prepareOnly && BigInt(state.view.feePayerLamports) < 10_000n) return handlers['show-fees']();
+    if (cannotPay()) return handlers['show-fees']();
     await single(api.cancelEmergencyExit(state.prepareOnly), 'Stopping the Emergency Exit…', 'The Emergency Exit is stopped. Your money stays where it is.');
+  },
+  async 'cancel-codes'() {
+    if (cannotPay()) return handlers['show-fees']();
+    await single(api.cancelEmergencyExit(state.prepareOnly), 'Cancelling unused codes…', 'Emergency Exit codes sent before now no longer work.');
+  },
+  async 'check-sub-account'() {
+    const text = document.getElementById('sub-account').value.trim();
+    const view = await call(api.checkSubAccount(/^\d+$/.test(text) ? Number(text) : -1), 'Checking that sub-account…');
+    if (!view) return;
+    state.view = view;
+    const found = holdings(view).some((item) => item.accountIndex === Number(text));
+    state.flash = found ? `Sub-account ${text} holds money. It is now included.` : `Sub-account ${text} is empty.`;
+    render();
   },
   async 'cancel-destination'(el) {
     await single(api.cancelDestination(el.dataset.address, state.prepareOnly), 'Blocking that wallet…', (result) => result.froze

@@ -158,7 +158,7 @@ type SweepTarget = {
   accountBump: number;
 };
 
-/** Phase 4: resolve the escape destination, then sweep tokens and SOL from every smart account. */
+/** Resolve the escape destination, then sweep tokens and SOL from every smart account. */
 export async function runSweepPhases(context: ResponseContext): Promise<void> {
   const { params, report, record } = context;
   const escapeConfig = await deriveEscapeConfig(params.settings, params.programId);

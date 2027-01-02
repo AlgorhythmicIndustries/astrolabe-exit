@@ -1083,6 +1083,8 @@ describe('cancel Emergency Exit (disc 15)', () => {
     status: 'pending',
     timelockDuration: 259_200,
     timelockStart: NOW - 10n,
+    configUpdatedAt: 1_600_000_000n,
+    commitCounter: 4,
   };
   const request = { createdAt: NOW - 100n, requestPayer };
 
@@ -1139,6 +1141,8 @@ describe('cancel Emergency Exit (disc 15)', () => {
       status: 'pending',
       timelockDuration: 259_200,
       timelockStart: 1_700_000_123n,
+      configUpdatedAt: 1_600_000_000n,
+      commitCounter: 4,
     });
     const requestBytes = Buffer.from(getEmergencyExitRequestAccountEncoder().encode({
       discriminator: 4,

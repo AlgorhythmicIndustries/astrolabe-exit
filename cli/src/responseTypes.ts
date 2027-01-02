@@ -16,6 +16,7 @@ import {
   type PendingEnumerationError,
   type PendingOfframpSummary,
   type PendingSendSummary,
+  type SettingsChangeId,
 } from './lib.js';
 import type { ExitRpc } from './rpc.js';
 
@@ -25,6 +26,8 @@ export const TOKEN_2022_PROGRAM_ID = address(
 
 export type ResponsePhase =
   | 'lock'
+  | 'cancel-emergency-exit'
+  | 'cancel-settings-changes'
   | 'cancel-escape-destination'
   | 'cancel-send'
   | 'cancel-offramp'
@@ -116,6 +119,10 @@ export type RunCompromiseResponseParams = {
   accountIndices: number[];
   submit: ResponseSubmit;
   escapeDestinationDecision?: EscapeDestinationDecision;
+  /** Also stop a waiting Emergency Exit. Left alone by default: it may be the owner's. */
+  cancelEmergencyExit?: boolean;
+  /** Also cancel these waiting settings changes. Left alone by default, and on hold while locked. */
+  cancelSettingsChanges?: 'all' | SettingsChangeId[];
   resumeReport?: CompromiseResponseReport;
   onReport?: (report: CompromiseResponseReport) => void | Promise<void>;
   now?: () => Date;

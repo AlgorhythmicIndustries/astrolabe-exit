@@ -15,7 +15,7 @@ import {
 } from '@solana/kit';
 import { Buffer } from 'node:buffer';
 import { readFileSync } from 'node:fs';
-import { isMlDsaKeyFile, mlDsaEnabled, mlDsaSignerFromKeyFile, type ExitSigner } from '../../cli/src/mlDsa.js';
+import { isMlDsaKeyFile, mlDsaSignerFromKeyFile, mlDsaStatus, type ExitSigner, type MlDsaStatus } from '../../cli/src/mlDsa.js';
 import {
   DEFAULT_PROGRAM_ID,
   LOCALNET_PROGRAM_ID,
@@ -29,6 +29,7 @@ import {
   addressFromBytes,
   buildCancelEmergencyExitInstruction,
   buildCancelEscapeDestinationInstruction,
+  buildCancelSettingsChangesInstruction,
   emergencyExitCancelDeadline,
   fetchEmergencyExit,
   planEmergencyExitCancel,
@@ -49,12 +50,16 @@ import {
   enumeratePendingActivity,
   fetchOptionalEscapeConfig,
   fetchSettings,
+  fetchSettingsChanges,
+  isOvertaken,
+  stillWaiting,
   parseEscapeConfig,
   parseSettings,
   type EscapeConfig,
   type PendingCancelKind,
   type PendingOfframpSummary,
   type PendingSendSummary,
+  type SettingsChangeId,
 } from '../../cli/src/lib.js';
 import {
   TOKEN_2022_PROGRAM_ID,
@@ -109,9 +114,10 @@ export type LoadedKey = {
 /**
  * Accepts a Solana CLI keypair (JSON byte array), an exit kit
  * (`{ secretKey, settings?, rpcUrl?, programId? }`), or a base58 secret key
- * as exported by wallet apps. ML-DSA-44 key files only when switched on.
+ * as exported by wallet apps. An ML-DSA-44 key file only if `network` accepts
+ * such keys, or does not answer: a failed check must not block an exit.
  */
-export async function loadKeyFile(path: string): Promise<LoadedKey> {
+export async function loadKeyFile(path: string, network: Network): Promise<LoadedKey> {
   const text = readFileSync(path, 'utf8').trim();
   let parsed: unknown;
   try {
@@ -120,7 +126,11 @@ export async function loadKeyFile(path: string): Promise<LoadedKey> {
     parsed = text;
   }
   if (isMlDsaKeyFile(parsed)) {
-    if (!mlDsaEnabled()) {
+    const status = await networkMlDsaStatus(network);
+    if (status === 'inactive') {
+      throw new UserError('key-not-active', 'Solana has not turned on this kind of exit key yet. If you have another exit key, open that one.');
+    }
+    if (status === 'unsupported') {
       throw new UserError('key-too-new', 'This copy of the app cannot use this kind of exit key. Get the newest copy, and check it in Astrolabe Settings before you open it.');
     }
     return { signer: await mlDsaSignerFromKeyFile(parsed), hints: {} };
@@ -149,6 +159,23 @@ export async function loadKeyFile(path: string): Promise<LoadedKey> {
     return { signer: await createKeyPairSignerFromBytes(bytes), hints };
   } catch {
     throw new UserError('not-a-key', 'This file is not an exit key.');
+  }
+}
+
+const ML_DSA_CHECK_MS = 5_000;
+
+/** `unknown` if the network does not answer in time. */
+export async function networkMlDsaStatus(network: Network, gates?: readonly Address[]): Promise<MlDsaStatus | 'unknown'> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      mlDsaStatus(createExitRpc(network.rpcUrl).exitRpc, gates),
+      new Promise<'unknown'>((resolve) => { timer = setTimeout(() => resolve('unknown'), ML_DSA_CHECK_MS); }),
+    ]);
+  } catch {
+    return 'unknown';
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -301,6 +328,25 @@ export type TokenHolding = {
   destinationAtaExists: boolean | null;
 };
 
+/** A settings change waiting out its 72 hours, for the window to describe. */
+export type WaitingChange = {
+  change: number;
+  /** Unix seconds, as text: with `change` it names exactly this change. */
+  readyAt: string;
+  takesEffectAt: string;
+  ready: boolean;
+  /** New exit settings that an exit has overtaken: they do not apply by themselves. */
+  overtaken: boolean;
+  kind: 'add-signer' | 'remove-signer' | 'signer-policy' | 'exit-settings';
+  keyType?: string;
+  address?: string;
+  /** True when it adds or removes the exit key that is open now. */
+  thisKey?: boolean;
+  exitKey?: boolean;
+  fullAccess?: boolean;
+  policy?: number;
+};
+
 type AmountLabel = { label: string; decimals: number };
 
 export type Overview = {
@@ -330,6 +376,12 @@ export type Overview = {
   };
   stranded: string[];
   hasAnythingToMove: boolean;
+  /** Changes to keys, the signer policy and the Emergency Exit that have not applied yet. */
+  settingsChanges: {
+    items: WaitingChange[];
+    /** True when they could not be read, so the window must not claim there are none. */
+    unknown: boolean;
+  };
   /** The app-side Emergency Exit (email recovery), which this key can stop while it waits. */
   emergencyExit: {
     status: 'inactive' | 'pending' | 'active' | 'completed';
@@ -340,6 +392,8 @@ export type Overview = {
     /** Sweeps are refused once the exit is executing (Active, or Pending past its timelock). */
     blocksSweeps: boolean;
     cancellable: boolean;
+    /** Exit by email is set up and nothing else is open: a cancel ends any emailed code. */
+    emailCodes: boolean;
   } | null;
 };
 
@@ -362,13 +416,14 @@ export function isLocalNetwork(network: Network): boolean {
 
 export async function overview(session: Session): Promise<Overview> {
   const { exitRpc, programId, settings } = session;
-  const [{ header, signers }, { config }, pendingOrNull, payerInfo, exit] = await Promise.all([
+  const [{ header, signers }, { config }, pendingOrNull, payerInfo, exit, changesOrNull] = await Promise.all([
     fetchSettings(exitRpc, settings),
     fetchOptionalEscapeConfig(exitRpc, settings, programId),
     // A failed check must not hide the account: the exit re-checks before acting.
     enumeratePendingActivity(exitRpc, programId, settings).catch(() => null),
     exitRpc.getAccountInfo(session.feePayer.address),
     fetchEmergencyExit(exitRpc, settings, programId),
+    fetchSettingsChanges(exitRpc, settings, programId).catch(() => null),
   ]);
   const now = BigInt(Math.floor(Date.now() / 1000));
   let active: Address | null = null;
@@ -444,7 +499,9 @@ export async function overview(session: Session): Promise<Overview> {
   // Lock + one tx per pending cancel, per token, per SOL sweep, plus rent for
   // destination token accounts that do not exist yet (the fee payer funds them).
   const txCount = 1n + BigInt(pending.sends.length + pending.offramps.length)
-    + BigInt(tokens.length) + BigInt(accounts.length) + 1n;
+    + BigInt(tokens.length) + BigInt(accounts.length) + 1n
+    // Stopping an Emergency Exit and cancelling settings changes, if the person asks for it.
+    + (exit.state ? 1n : 0n) + (changesOrNull?.changes.length ? 1n : 0n);
   let ataRent = 0n;
   const ataRentEach = BigInt(await exitRpc.getMinimumBalanceForRentExemption(170));
   for (const token of tokens) if (token.destinationAtaExists === false) ataRent += ataRentEach;
@@ -483,8 +540,27 @@ export async function overview(session: Session): Promise<Overview> {
       blocksSweeps: exit.state.status === 'active'
         || (exit.state.status === 'pending' && deadline !== null && now >= deadline),
       cancellable,
+      emailCodes: exit.emailExitSetUp && exit.request === null
+        && (exit.state.status === 'inactive' || exit.state.status === 'completed'),
     };
   }
+  const settingsChanges: WaitingChange[] = (changesOrNull?.changes ?? []).map((change) => ({
+    change: change.change,
+    readyAt: change.readyAt.toString(),
+    takesEffectAt: new Date(Number(change.readyAt) * 1000).toISOString(),
+    ready: change.readyAt <= now,
+    overtaken: isOvertaken(change, exit.state),
+    kind: change.kind,
+    ...(change.kind === 'add-signer' || change.kind === 'remove-signer' ? {
+      keyType: change.keyType,
+      address: change.identity,
+      thisKey: change.identity === session.escapeSigner.address,
+      exitKey: change.permissionsMask === 4,
+      fullAccess: (change.permissionsMask & 2) !== 0,
+    } : {}),
+    ...(change.kind === 'signer-policy' ? { policy: change.policy } : {}),
+    ...(change.kind === 'exit-settings' ? { address: change.recoveryAddress } : {}),
+  }));
   const hasSol = accounts.some((account) => BigInt(account.spendableLamports) > 0n);
   return {
     network: session.network,
@@ -514,6 +590,7 @@ export async function overview(session: Session): Promise<Overview> {
     },
     stranded,
     hasAnythingToMove: hasSol || tokens.some((token) => !token.frozen),
+    settingsChanges: { items: settingsChanges, unknown: changesOrNull === null },
     emergencyExit,
   };
 }
@@ -547,6 +624,80 @@ export async function setLock(session: Session, locked: boolean, prepareOnly = f
     escapeSigner: session.escapeSigner.address,
     locked,
   })], prepareOnly);
+}
+
+/** Names changes the person saw, so one staged since then is never touched. */
+export type SeenChange = { change: number; readyAt: string };
+
+function changeIds(seen: SeenChange[]): SettingsChangeId[] {
+  return seen.map(({ change, readyAt }) => ({ change, readyAt: BigInt(readyAt) }));
+}
+
+async function cancelChangesInstruction(session: Session, seen: SeenChange[]): Promise<Instruction> {
+  const waiting = await fetchSettingsChanges(session.exitRpc, session.settings, session.programId);
+  const bits = stillWaiting(waiting.changes, changeIds(seen));
+  if (!waiting.rentPayer || bits === 0) {
+    throw new UserError('change-gone', 'This change is no longer waiting. It was cancelled, or it already took effect. Check again to see your account now.');
+  }
+  return buildCancelSettingsChangesInstruction({
+    programId: session.programId,
+    settings: session.settings,
+    settingsChanges: waiting.address,
+    escapeSigner: session.escapeSigner.address,
+    feePayer: session.feePayer.address,
+    rentPayer: waiting.rentPayer,
+    bits,
+  });
+}
+
+/** Cancels waiting settings changes. Works while frozen and during an Emergency Exit. */
+export async function cancelSettingsChanges(
+  session: Session,
+  seen: SeenChange[],
+  prepareOnly = false,
+): Promise<ActionResult> {
+  return sendOrPrepare(session, [await cancelChangesInstruction(session, seen)], prepareOnly);
+}
+
+/**
+ * Cancels what the person did not ask for and unfreezes, in one transaction:
+ * once the account is unfrozen, a change past its 72 hours can apply at once.
+ */
+export async function cancelAndUnfreeze(
+  session: Session,
+  params: { changes: SeenChange[]; pendingDestination: string | null },
+  prepareOnly = false,
+): Promise<ActionResult> {
+  const instructions: Instruction[] = [];
+  if (params.changes.length) instructions.push(await cancelChangesInstruction(session, params.changes));
+  if (params.pendingDestination) {
+    const { escapeConfig, config } = await fetchOptionalEscapeConfig(session.exitRpc, session.settings, session.programId);
+    if (config?.pendingDestination !== params.pendingDestination) {
+      throw new UserError('destination-changed', 'The waiting safe-wallet change is no longer there. Refresh to see the current state.');
+    }
+    instructions.push(buildCancelEscapeDestinationInstruction({
+      programId: session.programId,
+      settings: session.settings,
+      escapeConfig,
+      escapeSigner: session.escapeSigner.address,
+    }));
+  }
+  instructions.push(buildSetCompromiseLockInstruction({
+    programId: session.programId,
+    settings: session.settings,
+    escapeSigner: session.escapeSigner.address,
+    locked: false,
+  }));
+  return sendOrPrepare(session, instructions, prepareOnly);
+}
+
+/** Adds a sub-account the search did not reach, so it is shown and moved too. */
+export async function checkSubAccount(session: Session, index: number): Promise<Overview> {
+  if (!Number.isInteger(index) || index < 0 || index > 255) {
+    throw new UserError('bad-index', 'Enter a sub-account number from 0 to 255.');
+  }
+  session.accountIndices = [...new Set([...session.accountIndices, index])].sort((a, b) => a - b);
+  return overview(session);
 }
 
 export async function cancelPending(
@@ -707,6 +858,7 @@ export async function cancelEmergencyExit(session: Session, prepareOnly = false)
       compromiseLocked: header.compromiseLocked,
       state: exit.state,
       request: exit.request,
+      emailExitSetUp: exit.emailExitSetUp,
     });
   } catch (error) {
     throw new UserError('ee-not-cancellable', /timelock ended|already Active/.test(String(error))
@@ -755,6 +907,8 @@ export async function configureDestination(
 /** The CLI's `respond`: lock, settle the destination, cancel pending, sweep, verify. */
 export async function moveEverything(session: Session, params: {
   decision?: EscapeDestinationDecision;
+  stopEmergencyExit?: boolean;
+  cancelChanges?: SeenChange[];
   resume?: CompromiseResponseReport;
   onReport: (report: CompromiseResponseReport) => void;
 }): Promise<CompromiseResponseReport> {
@@ -773,6 +927,8 @@ export async function moveEverything(session: Session, params: {
     feePayer: session.feePayer,
     accountIndices: session.accountIndices,
     escapeDestinationDecision: params.decision,
+    cancelEmergencyExit: params.stopEmergencyExit,
+    cancelSettingsChanges: changeIds(params.cancelChanges ?? []),
     resumeReport: resumable,
     onReport: params.onReport,
     submit: (instructions) => sendAndConfirmInstructions({

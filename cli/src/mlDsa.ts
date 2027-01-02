@@ -1,11 +1,14 @@
 /**
- * ML-DSA-44 exit keys (SIMD-0759 typed signers). SWITCHED OFF: Solana has not
- * activated v2 transactions, so such a key cannot sign anything yet, and its
- * address rules could still change before it can.
+ * ML-DSA-44 exit keys (SIMD-0759 typed signers). They work only where Solana
+ * has activated v2 transactions, so `mlDsaStatus` asks the network.
  *
- * To switch on, once SIMD-0759 and SIMD-0742 (8 KB transactions) are active on
- * mainnet: re-check the derivation, context and wire format against the final
- * SIMD, run a full exit on mainnet, then set ACTIVE_ON_MAINNET to true.
+ * SOLANA HAS NOT ASSIGNED THE FEATURE GATES YET, so FEATURE_GATES is empty and
+ * these keys are off everywhere. Once SIMD-0759 and SIMD-0742 (8 KB
+ * transactions) name their gates: re-check the derivation, context and wire
+ * format against the final SIMD, run a full exit on a network where both are
+ * active, and make sure the web app and backend accept off-curve exit keys.
+ * Then add both addresses. A release with them turns the keys on by itself when
+ * mainnet activates the gates.
  *
  * The program needs no change: a typed signer reaches it as an ordinary
  * signer, registered as key type 0 like an Ed25519 key.
@@ -14,12 +17,29 @@ import { ml_dsa44 } from '@noble/post-quantum/ml-dsa.js';
 import { createHash } from 'node:crypto';
 import { getAddressEncoder, getProgramDerivedAddress, type Address, type KeyPairSigner } from '@solana/kit';
 import { SYSTEM_PROGRAM_ADDRESS } from './constants.js';
+import type { ExitRpc } from './rpc.js';
 
-const ACTIVE_ON_MAINNET = false;
+/** Every gate must be active. Empty: this build does not support these keys. */
+const FEATURE_GATES: readonly Address[] = [];
+const FEATURE_PROGRAM_ADDRESS = 'Feature111111111111111111111111111111111111';
 
-/** ASTROLABE_TEST_ML_DSA=1 is for tests against a validator that has v2 transactions. */
-export function mlDsaEnabled(): boolean {
-  return ACTIVE_ON_MAINNET || process.env.ASTROLABE_TEST_ML_DSA === '1';
+/** `unsupported`: this build does not know the gates. `inactive`: the network has not activated them. */
+export type MlDsaStatus = 'active' | 'inactive' | 'unsupported';
+
+/**
+ * Whether ML-DSA-44 keys can sign on this network. Throws if the network does
+ * not answer. ASTROLABE_TEST_ML_DSA=1 skips the check, for tests.
+ */
+export async function mlDsaStatus(
+  rpc: Pick<ExitRpc, 'getAccountInfo'>,
+  gates: readonly Address[] = FEATURE_GATES,
+): Promise<MlDsaStatus> {
+  if (process.env.ASTROLABE_TEST_ML_DSA === '1') return 'active';
+  if (gates.length === 0) return 'unsupported';
+  const accounts = await Promise.all(gates.map((gate) => rpc.getAccountInfo(gate)));
+  // A feature account holds Option<u64>: 1 and the slot once active, 0 while it waits.
+  const active = accounts.every((account) => account?.owner === FEATURE_PROGRAM_ADDRESS && account.data[0] === 1);
+  return active ? 'active' : 'inactive';
 }
 
 export const ML_DSA_44_SCHEME = 1;
@@ -76,7 +96,6 @@ export function isMlDsaKeyFile(parsed: unknown): parsed is { seed: unknown; addr
 }
 
 export async function mlDsaSignerFromKeyFile(parsed: { seed: unknown; address: unknown }): Promise<MlDsaSigner> {
-  if (!mlDsaEnabled()) throw new Error('ML-DSA-44 exit keys do not work on Solana yet. Use your Ed25519 exit key.');
   if (typeof parsed.seed !== 'string' || !/^[0-9a-f]{64}$/.test(parsed.seed)) {
     throw new Error('This ML-DSA-44 key file is damaged: its seed is not 32 bytes of hex.');
   }

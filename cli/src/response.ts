@@ -2,15 +2,21 @@ import { Buffer } from 'node:buffer';
 import {
   PENDING_CANCEL_LABEL,
   assertEd25519EscapeSigner,
+  buildCancelEmergencyExitInstruction,
   buildCancelEscapeDestinationInstruction,
   buildCancelPendingInstruction,
+  buildCancelSettingsChangesInstruction,
   buildSetCompromiseLockInstruction,
   deriveEscapeConfig,
   deriveSmartAccount,
   enumeratePendingActivity,
+  fetchEmergencyExit,
+  fetchSettingsChanges,
   parseRentSponsor,
   parseSettings,
   parseSettingsHeader,
+  planEmergencyExitCancel,
+  stillWaiting,
   type EnumeratedPendingOfframp,
   type EnumeratedPendingSend,
   type PendingCancelKind,
@@ -38,7 +44,7 @@ export {
 };
 
 /**
- * Lock first, settle any pending escape destination, cancel every pending
+ * Lock first, stop an Emergency Exit and settings changes if asked to, settle any pending escape destination, cancel every pending
  * send/offramp, sweep configured Escape assets, then re-enumerate to grade
  * the outcome. Each phase records every
  * operation into `report.operations` and checkpoints through `onReport`, so a
@@ -57,6 +63,8 @@ export async function runCompromiseResponse(
     return context.report;
   }
 
+  await runEmergencyExitPhase(context);
+  await runSettingsChangesPhase(context);
   await runEscapeDestinationPhase(context);
   await runCancelPhases(context);
   await runSweepPhases(context);
@@ -145,7 +153,7 @@ async function readCompromiseLocked(context: ResponseContext): Promise<boolean> 
     && parseSettingsHeader(Buffer.from(latest.data)).compromiseLocked;
 }
 
-/** Phase 1: SetCompromiseLock. Sets `report.lockConfirmed` from a fresh read, never from the send result. */
+/** SetCompromiseLock. Sets `report.lockConfirmed` from a fresh read, never from the send result. */
 async function runLockPhase(context: ResponseContext): Promise<void> {
   const { params, report, header, record } = context;
   if (header.compromiseLocked) {
@@ -185,7 +193,90 @@ async function runLockPhase(context: ResponseContext): Promise<void> {
 }
 
 /**
- * Phase 2: whoever compromised the account may have staged the pending escape
+ * Stop a waiting Emergency Exit, when asked to. It comes right after the lock
+ * because sweeps are refused once the exit's waiting period ends.
+ */
+async function runEmergencyExitPhase(context: ResponseContext): Promise<void> {
+  const { params, record } = context;
+  if (!params.cancelEmergencyExit) return;
+  const phase = 'cancel-emergency-exit';
+  let target = params.settings;
+  const nothingToStop = async () => {
+    const exit = await fetchEmergencyExit(params.connection, params.settings, params.programId);
+    target = exit.emergencyExitState;
+    const running = exit.state?.status === 'pending' || exit.state?.status === 'active';
+    return { exit, done: !running && exit.request === null };
+  };
+  try {
+    const { exit, done } = await nothingToStop();
+    if (done) {
+      await record(phase, target, 'already-complete', { detail: { reason: 'nothing-to-stop' } });
+      return;
+    }
+    const settings = await params.connection.getAccountInfo(params.settings);
+    planEmergencyExitCancel({
+      signers: parseSettings(Buffer.from(settings?.data ?? [])),
+      signer: params.escapeSigner.address,
+      compromiseLocked: true,
+      state: exit.state,
+      request: exit.request,
+      nowUnixSeconds: unixSeconds(context.clock()),
+    });
+    const signature = await params.submit([
+      buildCancelEmergencyExitInstruction({
+        programId: params.programId,
+        settings: params.settings,
+        emergencyExitState: exit.emergencyExitState,
+        emergencyExitRequest: exit.emergencyExitRequest,
+        signer: params.escapeSigner.address,
+        requestPayer: exit.request?.requestPayer ?? params.feePayer.address,
+      }),
+    ], { phase, target });
+    await record(phase, target, 'succeeded', { signature });
+  } catch (error) {
+    const done = await nothingToStop().then((latest) => latest.done, () => false);
+    await record(phase, target, done ? 'already-complete' : 'failed', { error: message(error) });
+  }
+}
+
+/** Cancel the waiting settings changes the operator named. The lock holds the others back. */
+async function runSettingsChangesPhase(context: ResponseContext): Promise<void> {
+  const { params, record } = context;
+  const wanted = params.cancelSettingsChanges;
+  if (!wanted || wanted.length === 0) return;
+  const phase = 'cancel-settings-changes';
+  let target = params.settings;
+  const read = async () => {
+    const waiting = await fetchSettingsChanges(params.connection, params.settings, params.programId);
+    target = waiting.address;
+    return { waiting, bits: stillWaiting(waiting.changes, wanted === 'all' ? waiting.changes : wanted) };
+  };
+  try {
+    const { waiting, bits } = await read();
+    if (bits === 0 || !waiting.rentPayer) {
+      await record(phase, target, 'already-complete', { detail: { reason: 'not-waiting-any-more' } });
+      return;
+    }
+    const signature = await params.submit([
+      buildCancelSettingsChangesInstruction({
+        programId: params.programId,
+        settings: params.settings,
+        settingsChanges: waiting.address,
+        escapeSigner: params.escapeSigner.address,
+        feePayer: params.feePayer.address,
+        rentPayer: waiting.rentPayer,
+        bits,
+      }),
+    ], { phase, target });
+    await record(phase, target, 'succeeded', { signature, detail: { changes: bits } });
+  } catch (error) {
+    const done = await read().then((latest) => latest.bits === 0, () => false);
+    await record(phase, target, done ? 'already-complete' : 'failed', { error: message(error) });
+  }
+}
+
+/**
+ * Whoever compromised the account may have staged the pending escape
  * destination, and once matured the first sweep promotes it. It may equally
  * be the user's own first destination, which only a sweep ever promotes. So
  * the operator names it to cancel or keep; until then sweeps are held.
@@ -250,7 +341,7 @@ async function runEscapeDestinationPhase(context: ResponseContext): Promise<void
   }
 }
 
-/** Phase 3: cancel every enumerated pending send, then every pending offramp. */
+/** Cancel every enumerated pending send, then every pending offramp. */
 async function runCancelPhases(context: ResponseContext): Promise<void> {
   for (const pending of context.activity.sends) {
     await cancelPending(context, { kind: 'send', ...pending });
@@ -325,7 +416,7 @@ async function cancelPending(
   }
 }
 
-/** Phase 5: re-enumerate pending activity and grade the attempt `complete` / `partial`. */
+/** Re-enumerate pending activity and grade the attempt `complete` / `partial`. */
 async function runVerification(context: ResponseContext): Promise<void> {
   const { params, report, record, attempt, clock, persist } = context;
   try {

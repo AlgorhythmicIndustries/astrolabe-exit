@@ -31,9 +31,11 @@ import {
   TOKEN_PROGRAM_ID,
   addressBytes,
   deriveAssociatedTokenAddress,
+  deriveEmergencyExitState,
   deriveEscapeConfig,
   derivePendingOfframp,
   derivePendingTransfer,
+  deriveSettingsChanges,
   deriveSmartAccount,
   enumeratePendingActivity,
   writeU64Le,
@@ -44,6 +46,7 @@ import {
   type EscapeDestinationDecision,
   type ResponsePhase,
 } from '../src/response.js';
+import { settingsChangesData } from './settingsChangesFixture.js';
 import { TOKEN_2022_PROGRAM_ID } from '../src/responseTypes.js';
 import type { AccountInfo, ExitRpc } from '../src/rpc.js';
 
@@ -209,6 +212,9 @@ async function createHarness(params: {
   pendingDestination?: Address;
   pendingActivationTs?: bigint;
   smartLamports?: number;
+  exitStatus?: number;
+  exitStartedAt?: bigint;
+  settingsChanges?: boolean;
 }) {
   const escapeSigner = await generateKeyPairSigner();
   const feePayer = await generateKeyPairSigner();
@@ -225,6 +231,21 @@ async function createHarness(params: {
       ESCAPE_PENDING_ACTIVATION_TS_OFFSET,
     );
   }
+  const exitState = await deriveEmergencyExitState(settings, DEFAULT_PROGRAM_ID);
+  const exitBuffer = Buffer.alloc(160);
+  exitBuffer[0] = 3;
+  exitBuffer[3] = params.exitStatus ?? 0;
+  exitBuffer.writeUInt32LE(259_200, 104);
+  exitBuffer.writeBigInt64LE(params.exitStartedAt ?? NOW_SECONDS - 10n, 112);
+  const changesAccount = await deriveSettingsChanges(settings, DEFAULT_PROGRAM_ID);
+  let changesBuffer: Buffer | null = params.settingsChanges ? settingsChangesData({
+    settings,
+    rentPayer: key(70),
+    signers: [
+      { slot: 0, readyAt: 100n, action: 2, keyType: 0, key: 71, mask: 4 },
+      { slot: 1, readyAt: 200n, action: 1, keyType: 1, key: 72, mask: 3 },
+    ],
+  }) : null;
   const sends = new Map<string, Buffer>();
   const offramps = new Map<string, Buffer>();
   for (let i = 0; i < (params.sendCount ?? 1); i += 1) {
@@ -242,6 +263,7 @@ async function createHarness(params: {
   let smartLamports = params.smartLamports ?? 2_000;
   const phases: ResponsePhase[] = [];
   const filters: unknown[] = [];
+  const cancelledBits: number[] = [];
 
   const connection: ExitRpc = {
     getProgramAccounts: async (_program, config) => {
@@ -256,6 +278,8 @@ async function createHarness(params: {
     getAccountInfo: async (accountAddress) => {
       if (accountAddress === settings) return account(settingsBuffer);
       if (accountAddress === escapeConfig) return account(escapeConfigBuffer);
+      if (accountAddress === exitState) return params.exitStatus === undefined ? null : account(exitBuffer);
+      if (accountAddress === changesAccount) return changesBuffer && account(changesBuffer);
       if (accountAddress === smart && smartLamports === 0) return null;
       if (accountAddress === smart) return account(Buffer.alloc(0), DEFAULT_PROGRAM_ID, smartLamports);
       if (accountAddress === sourceToken) {
@@ -274,10 +298,15 @@ async function createHarness(params: {
   };
 
   const defaultSubmit = async (
-    _instructions: Instruction[],
+    instructions: Instruction[],
     context: { phase: ResponsePhase; target: Address },
   ): Promise<string> => {
     phases.push(context.phase);
+    if (context.phase === 'cancel-emergency-exit') exitBuffer[3] = 0;
+    if (context.phase === 'cancel-settings-changes') {
+      cancelledBits.push(instructions[0].data![1]);
+      changesBuffer = null;
+    }
     if (context.phase === 'lock') settingsBuffer[SETTINGS_COMPROMISE_LOCK_OFFSET] = 1;
     if (context.phase === 'cancel-escape-destination') {
       escapeConfigBuffer.fill(0, ESCAPE_PENDING_DESTINATION_OFFSET);
@@ -293,6 +322,8 @@ async function createHarness(params: {
     submit?: typeof defaultSubmit;
     resumeReport?: CompromiseResponseReport;
     escapeDestinationDecision?: EscapeDestinationDecision;
+    cancelEmergencyExit?: boolean;
+    cancelSettingsChanges?: 'all' | { change: number; readyAt: bigint }[];
   } = {}) => runCompromiseResponse({
     connection,
     rpcUrl: 'http://localhost:8899',
@@ -304,6 +335,8 @@ async function createHarness(params: {
     submit: overrides.submit ?? defaultSubmit,
     resumeReport: overrides.resumeReport,
     escapeDestinationDecision: overrides.escapeDestinationDecision,
+    cancelEmergencyExit: overrides.cancelEmergencyExit,
+    cancelSettingsChanges: overrides.cancelSettingsChanges,
     now: () => new Date(Number(NOW_SECONDS) * 1000),
   });
 
@@ -316,6 +349,7 @@ async function createHarness(params: {
     sourceData,
     phases,
     filters,
+    cancelledBits,
     run,
     defaultSubmit,
   };
@@ -526,6 +560,65 @@ describe('lock-first compromise response', () => {
       expect.objectContaining({ phase: 'sweep-config', status: 'skipped' }),
     ]));
     expect(report.outcome).toBe('partial');
+  });
+
+  const SWEEPS: ResponsePhase[] = ['cancel-send', 'cancel-offramp', 'sweep-token', 'sweep-sol'];
+
+  it('leaves an Emergency Exit and settings changes alone unless asked', async () => {
+    const harness = await createHarness({ exitStatus: 1, settingsChanges: true });
+    const report = await harness.run();
+    expect(harness.phases).toEqual(['lock', ...SWEEPS]);
+    expect(report.outcome).toBe('complete');
+  });
+
+  it('stops the exit and cancels the named changes right after the lock', async () => {
+    const harness = await createHarness({ exitStatus: 1, settingsChanges: true });
+    const report = await harness.run({
+      cancelEmergencyExit: true,
+      // The second names an earlier change that used the same slot: not touched.
+      cancelSettingsChanges: [{ change: 1, readyAt: 100n }, { change: 2, readyAt: 199n }],
+    });
+    expect(harness.phases).toEqual(['lock', 'cancel-emergency-exit', 'cancel-settings-changes', ...SWEEPS]);
+    expect(harness.cancelledBits).toEqual([1]);
+    expect(report.outcome).toBe('complete');
+  });
+
+  it('cancels every change for "all"', async () => {
+    const harness = await createHarness({ settingsChanges: true });
+    await harness.run({ cancelSettingsChanges: 'all' });
+    expect(harness.cancelledBits).toEqual([3]);
+  });
+
+  it('treats an exit and changes that are already gone as done', async () => {
+    const harness = await createHarness({ exitStatus: 0 });
+    const report = await harness.run({ cancelEmergencyExit: true, cancelSettingsChanges: [{ change: 1, readyAt: 100n }] });
+    expect(harness.phases).toEqual(['lock', ...SWEEPS]);
+    expect(report.outcome).toBe('complete');
+  });
+
+  it('still moves the money when the exit and the changes cannot be stopped, and says so', async () => {
+    const harness = await createHarness({ exitStatus: 1, settingsChanges: true });
+    const report = await harness.run({
+      cancelEmergencyExit: true,
+      cancelSettingsChanges: 'all',
+      submit: async (instructions, context) => {
+        if (context.phase === 'cancel-emergency-exit' || context.phase === 'cancel-settings-changes') throw new Error('refused');
+        return harness.defaultSubmit(instructions, context);
+      },
+    });
+    expect(harness.phases).toEqual(['lock', ...SWEEPS]);
+    expect(report.operations.filter(({ status }) => status === 'failed').map(({ phase }) => phase))
+      .toEqual(['cancel-emergency-exit', 'cancel-settings-changes']);
+    expect(report.outcome).toBe('partial');
+  });
+
+  it('records an exit whose waiting period is over as not stopped', async () => {
+    const harness = await createHarness({ exitStatus: 1, exitStartedAt: NOW_SECONDS - 300_000n });
+    const report = await harness.run({ cancelEmergencyExit: true });
+    expect(harness.phases).not.toContain('cancel-emergency-exit');
+    expect(report.operations.find(({ phase }) => phase === 'cancel-emergency-exit')).toMatchObject({
+      status: 'failed', error: expect.stringContaining('can no longer be cancelled'),
+    });
   });
 
   it('resumes from its report and is idempotent after a complete first run', async () => {
