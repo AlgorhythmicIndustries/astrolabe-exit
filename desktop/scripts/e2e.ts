@@ -20,7 +20,7 @@ import { LOCALNET_PROGRAM_ID, deriveEscapeConfig, deriveSmartAccount } from '../
 import { airdrop, rpc, sendTx, loadKeypairSigner } from '../../../astrolabe-program-v2/sdk/tests/helpers/common.js';
 import { FEE_PAYER_KEYPAIR_PATH } from '../../../astrolabe-program-v2/sdk/tests/helpers/paths.js';
 import { createEd25519SmartAccount } from '../../../astrolabe-program-v2/sdk/tests/helpers/smartAccount.js';
-import { stripProgramPlaceholderAccounts, warpEscapeActivationToPast } from '../../../astrolabe-program-v2/sdk/tests/helpers/escape.js';
+import { warpEscapeActivationToPast } from '../../../astrolabe-program-v2/sdk/tests/helpers/escape.js';
 import { configureDirectTransferEe, commitEeNonce, loadEeContext } from '../../../astrolabe-program-v2/sdk/tests/helpers/ee.js';
 import { commitAndVerifyEeLocal } from '../../../astrolabe-program-v2/sdk/tests/helpers/eeLocal.js';
 import { fundTokenAccount } from '../../../astrolabe-program-v2/sdk/tests/helpers/surfpool.js';
@@ -53,7 +53,8 @@ async function addEscapeSigner(settings: Address, escapeSigner: Address): Promis
   });
   const accounts = [...(ix.accounts ?? [])];
   accounts[0] = { ...accounts[0], role: 1 };
-  await sendTx([stripProgramPlaceholderAccounts(patchInstructionData({ ...ix, accounts }, 10, raw))], admin);
+  // Placeholders stay: the settings-changes account is read by position (index 5).
+  await sendTx([patchInstructionData({ ...ix, accounts }, 10, raw)], admin);
   await applyStagedSettingsChanges(settings, admin);
 }
 

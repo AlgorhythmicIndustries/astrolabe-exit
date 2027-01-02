@@ -171,10 +171,22 @@ resuming an interrupted exit, Token-2022 extension tokens, sub-accounts above
 ## Security model
 
 - Keys are read and held in the Electron main process only. The page gets
-  addresses and amounts, never key bytes (`src/app.ts`, `src/preload.ts`).
+  addresses and amounts, never key bytes (`src/app.ts`, `src/preload.ts`). The
+  exception is the 12 backup words, which the page shows once and takes back
+  when they are typed.
 - `contextIsolation`, `sandbox`, no Node in the page, navigation and new
   windows blocked, and a CSP with `connect-src 'none'`: the page cannot reach
   the network at all. Only the main process talks to the configured RPC.
+- Electron's unused switches are off in the packed app (`electronFuses` in
+  `package.json`): it cannot run as plain Node, ignores `NODE_OPTIONS` and the
+  `--inspect` debugger flags, and loads code only from `app.asar`. On Mac and
+  Windows it also refuses an `app.asar` that was changed after packing; Electron
+  has no such check on Linux. Every release build checks the switches in the
+  packed binary (`scripts/release/check-fuses.mjs`). This does not stop malware
+  already running as the same user, which can read the key file directly.
+- A copy built more than 180 days ago says so on the first screen
+  (`src/age.ts`), from the commit time built into it. It asks no server and
+  never blocks an exit.
 - No telemetry, no update server, no Astrolabe backend calls.
 - The exit key can only send to the safe wallet already registered on chain,
   so a tampered copy of this app can at worst freeze the account or move money

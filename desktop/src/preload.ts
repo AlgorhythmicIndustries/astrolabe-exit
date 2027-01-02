@@ -4,6 +4,7 @@ const call = (channel: string) => (...args: unknown[]) => ipcRenderer.invoke(cha
 
 contextBridge.exposeInMainWorld('exit', {
   network: call('app:network'),
+  age: call('app:age'),
   setNetwork: call('app:setNetwork'),
   pickKey: call('key:pick'),
   /** Drag-and-drop: the main process reads the file; the page never sees its contents. */
@@ -36,6 +37,7 @@ contextBridge.exposeInMainWorld('exit', {
   copy: call('util:copy'),
   qr: call('util:qr'),
   explorer: call('util:explorer'),
+  releases: call('util:releases'),
   onProgress: (listener: (report: unknown) => void) => {
     ipcRenderer.removeAllListeners('exit:progress');
     ipcRenderer.on('exit:progress', (_event, report) => listener(report));

@@ -21,6 +21,8 @@ npm ci --ignore-scripts
 npm run build
 npx electron-builder --linux AppImage --publish never
 
+node /src/scripts/release/check-fuses.mjs dist/linux-unpacked/astrolabe-exit-desktop
+
 # electron-builder's own mksquashfs stamps every file with the build time, so
 # two builds differ even though the files inside are identical. Repack the
 # AppImage's filesystem with squashfs-tools, which takes its times from
